@@ -1,0 +1,810 @@
+{
+  "_comment": "Split golden vectors for TitleParser and TextFileSource parity. `textfile_parity` pins the line parsing of the earlier Python text file source. `heuristic_spec` is hand-curated from the earlier Python title parser rules.",
+  "textfile_parity": {
+    "track_source_ids": [
+      {
+        "name": "basic_four_tet",
+        "artist": "Four Tet",
+        "title": "Baby",
+        "expected": "tf:3ba619889fb5"
+      },
+      {
+        "name": "case_and_whitespace_normalized",
+        "artist": "  FOUR TET ",
+        "title": " baby  ",
+        "expected": "tf:3ba619889fb5"
+      },
+      {
+        "name": "burial_archangel",
+        "artist": "Burial",
+        "title": "Archangel",
+        "expected": "tf:1cdd97e0c7b5"
+      },
+      {
+        "name": "unicode_diacritics",
+        "artist": "Café",
+        "title": "Über",
+        "expected": "tf:ce5daedbceae"
+      },
+      {
+        "name": "hyphenated_artist_and_punctuation",
+        "artist": "Jay-Z",
+        "title": "99 Problems?",
+        "expected": "tf:a01b92b489d2"
+      },
+      {
+        "name": "multi_word_with_colon",
+        "artist": "Moderat",
+        "title": "Bad Kingdom: Live",
+        "expected": "tf:889184172fa4"
+      }
+    ],
+    "raw_line_source_ids": [
+      {
+        "name": "uppercase_and_whitespace",
+        "line": "  UNTITLED TRACK ",
+        "expected": "tf:1dd7dbe864e7"
+      },
+      {
+        "name": "plain_lowercase",
+        "line": "untitled track",
+        "expected": "tf:1dd7dbe864e7"
+      },
+      {
+        "name": "leading_track_number_raw",
+        "line": "01. Burial Archangel",
+        "expected": "tf:51285c2473ae"
+      },
+      {
+        "name": "unicode_raw_line",
+        "line": "  Röyksopp Eple  ",
+        "expected": "tf:03aef75c2e03"
+      }
+    ],
+    "fetch_cases": [
+      {
+        "name": "track_standard_en_dash_comments_and_duplicates",
+        "mode": "track",
+        "lines": [
+          "",
+          "# Leading comment",
+          "   # Indented comment",
+          "Four Tet - Baby",
+          "Burial – Archangel",
+          "Four Tet - Baby",
+          "Artist - Title - VIP Mix",
+          "Café - Über",
+          "Jay-Z – 99 Problems"
+        ],
+        "expected": [
+          {
+            "source_id": "tf:3ba619889fb5",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Four Tet - Baby",
+            "artist": "Four Tet",
+            "title": "Baby",
+            "version": ""
+          },
+          {
+            "source_id": "tf:1cdd97e0c7b5",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Burial – Archangel",
+            "artist": "Burial",
+            "title": "Archangel",
+            "version": ""
+          },
+          {
+            "source_id": "tf:3ba619889fb5",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Four Tet - Baby",
+            "artist": "Four Tet",
+            "title": "Baby",
+            "version": ""
+          },
+          {
+            "source_id": "tf:d7288a01353a",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Artist - Title - VIP Mix",
+            "artist": "Artist",
+            "title": "Title - VIP Mix",
+            "version": ""
+          },
+          {
+            "source_id": "tf:ce5daedbceae",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Café - Über",
+            "artist": "Café",
+            "title": "Über",
+            "version": ""
+          },
+          {
+            "source_id": "tf:785d2a015741",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Jay-Z – 99 Problems",
+            "artist": "Jay-Z",
+            "title": "99 Problems",
+            "version": ""
+          }
+        ]
+      },
+      {
+        "name": "track_outer_whitespace_trimmed",
+        "mode": "track",
+        "lines": [
+          "   Daft Punk   -   Around the World   ",
+          "  Arctic Monkeys – Do I Wanna Know?  "
+        ],
+        "expected": [
+          {
+            "source_id": "tf:84587f758cdf",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Daft Punk   -   Around the World",
+            "artist": "Daft Punk",
+            "title": "Around the World",
+            "version": ""
+          },
+          {
+            "source_id": "tf:b9fe4f2b1209",
+            "source_type": "textfile",
+            "search_mode": "track",
+            "raw_title": "Arctic Monkeys – Do I Wanna Know?",
+            "artist": "Arctic Monkeys",
+            "title": "Do I Wanna Know?",
+            "version": ""
+          }
+        ]
+      },
+      {
+        "name": "album_standard_en_dash_and_malformed_skipped",
+        "mode": "album",
+        "lines": [
+          "# Favorite albums",
+          "",
+          "Boards of Canada - Geogaddi",
+          "Daft Punk – Discovery",
+          "Malformed Album Without Separator",
+          "   ",
+          "Café - Über Album",
+          "Radiohead - OK Computer - Collector's Edition"
+        ],
+        "expected": [
+          {
+            "source_id": "Boards of Canada - Geogaddi",
+            "source_type": "textfile",
+            "search_mode": "album",
+            "raw_title": "Boards of Canada - Geogaddi",
+            "artist": "Boards of Canada",
+            "title": "Geogaddi",
+            "version": ""
+          },
+          {
+            "source_id": "Daft Punk - Discovery",
+            "source_type": "textfile",
+            "search_mode": "album",
+            "raw_title": "Daft Punk – Discovery",
+            "artist": "Daft Punk",
+            "title": "Discovery",
+            "version": ""
+          },
+          {
+            "source_id": "Café - Über Album",
+            "source_type": "textfile",
+            "search_mode": "album",
+            "raw_title": "Café - Über Album",
+            "artist": "Café",
+            "title": "Über Album",
+            "version": ""
+          },
+          {
+            "source_id": "Radiohead - OK Computer - Collector's Edition",
+            "source_type": "textfile",
+            "search_mode": "album",
+            "raw_title": "Radiohead - OK Computer - Collector's Edition",
+            "artist": "Radiohead",
+            "title": "OK Computer - Collector's Edition",
+            "version": ""
+          }
+        ]
+      }
+    ]
+  },
+  "heuristic_spec": [
+    {
+      "name": "parser_example_illenium_remix",
+      "kind": "youtube_title",
+      "input": "Flume - Say It (Illenium Remix)",
+      "expected": {
+        "artist": "Flume",
+        "title": "Say It",
+        "version": "Illenium Remix"
+      }
+    },
+    {
+      "name": "parser_example_live_glastonbury",
+      "kind": "youtube_title",
+      "input": "Radiohead - Creep (Live at Glastonbury 2003)",
+      "expected": {
+        "artist": "Radiohead",
+        "title": "Creep",
+        "version": "Live at Glastonbury 2003"
+      }
+    },
+    {
+      "name": "parser_example_question_mark",
+      "kind": "youtube_title",
+      "input": "Arctic Monkeys - Do I Wanna Know?",
+      "expected": {
+        "artist": "Arctic Monkeys",
+        "title": "Do I Wanna Know?",
+        "version": null
+      }
+    },
+    {
+      "name": "parser_example_feat_ft",
+      "kind": "youtube_title",
+      "input": "Daft Punk - Get Lucky ft. Pharrell Williams",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Get Lucky feat. Pharrell Williams",
+        "version": null
+      }
+    },
+    {
+      "name": "parser_example_feat_featuring",
+      "kind": "youtube_title",
+      "input": "Daft Punk - Get Lucky featuring Pharrell Williams",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Get Lucky feat. Pharrell Williams",
+        "version": null
+      }
+    },
+    {
+      "name": "parser_example_feat_on_artist_side",
+      "kind": "youtube_title",
+      "input": "Daft Punk ft. Pharrell Williams - Get Lucky",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Get Lucky feat. Pharrell Williams",
+        "version": null
+      }
+    },
+    {
+      "name": "parser_example_feat_parenthesized",
+      "kind": "youtube_title",
+      "input": "Daft Punk - Get Lucky (feat. Pharrell Williams)",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Get Lucky feat. Pharrell Williams",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_official_music_video",
+      "kind": "youtube_title",
+      "input": "Tame Impala - Let It Happen (Official Music Video)",
+      "expected": {
+        "artist": "Tame Impala",
+        "title": "Let It Happen",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_official_video_and_4k",
+      "kind": "youtube_title",
+      "input": "Disclosure - Latch (Official Video) [4K]",
+      "expected": {
+        "artist": "Disclosure",
+        "title": "Latch",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_official_audio_brackets",
+      "kind": "youtube_title",
+      "input": "Four Tet - Baby [Official Audio]",
+      "expected": {
+        "artist": "Four Tet",
+        "title": "Baby",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_official_lyric_video_lowercase",
+      "kind": "youtube_title",
+      "input": "Bonobo - Kerala (official lyric video)",
+      "expected": {
+        "artist": "Bonobo",
+        "title": "Kerala",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_official_visualizer_pipe",
+      "kind": "youtube_title",
+      "input": "Burial - Archangel | Official Visualizer",
+      "expected": {
+        "artist": "Burial",
+        "title": "Archangel",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_music_video_hd_hq_year",
+      "kind": "youtube_title",
+      "input": "Bicep - Glue (Music Video) (HD) [HQ] (2017)",
+      "expected": {
+        "artist": "Bicep",
+        "title": "Glue",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_lyric_video_and_year_brackets",
+      "kind": "youtube_title",
+      "input": "Caribou - Odessa [Lyric Video] [2010]",
+      "expected": {
+        "artist": "Caribou",
+        "title": "Odessa",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_lyrics_and_visualizer",
+      "kind": "youtube_title",
+      "input": "Jamie xx - Gosh (Lyrics) [Visualizer]",
+      "expected": {
+        "artist": "Jamie xx",
+        "title": "Gosh",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_trailing_dash_official_audio",
+      "kind": "youtube_title",
+      "input": "Floating Points - Silhouettes - Official Audio",
+      "expected": {
+        "artist": "Floating Points",
+        "title": "Silhouettes",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_does_not_strip_video_in_title",
+      "kind": "youtube_title",
+      "input": "Lana Del Rey - Video Games (Official Music Video)",
+      "expected": {
+        "artist": "Lana Del Rey",
+        "title": "Video Games",
+        "version": null
+      }
+    },
+    {
+      "name": "noise_does_not_strip_year_inside_version",
+      "kind": "youtube_title",
+      "input": "Pink Floyd - Time (2011 Remastered)",
+      "expected": {
+        "artist": "Pink Floyd",
+        "title": "Time",
+        "version": "2011 Remastered"
+      }
+    },
+    {
+      "name": "version_dj_snake_remix",
+      "kind": "youtube_title",
+      "input": "AlunaGeorge - You Know You Like It (DJ Snake Remix)",
+      "expected": {
+        "artist": "AlunaGeorge",
+        "title": "You Know You Like It",
+        "version": "DJ Snake Remix"
+      }
+    },
+    {
+      "name": "version_radio_edit",
+      "kind": "youtube_title",
+      "input": "Daft Punk - One More Time (Radio Edit)",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "One More Time",
+        "version": "Radio Edit"
+      }
+    },
+    {
+      "name": "version_edit_brackets",
+      "kind": "youtube_title",
+      "input": "Todd Terje - Inspector Norse [Club Edit]",
+      "expected": {
+        "artist": "Todd Terje",
+        "title": "Inspector Norse",
+        "version": "Club Edit"
+      }
+    },
+    {
+      "name": "version_extended",
+      "kind": "youtube_title",
+      "input": "Moderat - Bad Kingdom (Extended)",
+      "expected": {
+        "artist": "Moderat",
+        "title": "Bad Kingdom",
+        "version": "Extended"
+      }
+    },
+    {
+      "name": "version_dub",
+      "kind": "youtube_title",
+      "input": "Overmono - So U Kno [Dub]",
+      "expected": {
+        "artist": "Overmono",
+        "title": "So U Kno",
+        "version": "Dub"
+      }
+    },
+    {
+      "name": "version_vip",
+      "kind": "youtube_title",
+      "input": "Four Tet - Looking at Your Pager (VIP)",
+      "expected": {
+        "artist": "Four Tet",
+        "title": "Looking at Your Pager",
+        "version": "VIP"
+      }
+    },
+    {
+      "name": "version_acoustic",
+      "kind": "youtube_title",
+      "input": "Foo Fighters - Everlong (Acoustic)",
+      "expected": {
+        "artist": "Foo Fighters",
+        "title": "Everlong",
+        "version": "Acoustic"
+      }
+    },
+    {
+      "name": "version_instrumental",
+      "kind": "youtube_title",
+      "input": "Nujabes - Feather (Instrumental)",
+      "expected": {
+        "artist": "Nujabes",
+        "title": "Feather",
+        "version": "Instrumental"
+      }
+    },
+    {
+      "name": "version_rework",
+      "kind": "youtube_title",
+      "input": "Marie Davidson - Work It (Soulwax Rework)",
+      "expected": {
+        "artist": "Marie Davidson",
+        "title": "Work It",
+        "version": "Soulwax Rework"
+      }
+    },
+    {
+      "name": "version_bootleg",
+      "kind": "youtube_title",
+      "input": "Peggy Gou - (It Goes Like) Nanana (Bootleg)",
+      "expected": {
+        "artist": "Peggy Gou",
+        "title": "(It Goes Like) Nanana",
+        "version": "Bootleg"
+      }
+    },
+    {
+      "name": "version_flip",
+      "kind": "youtube_title",
+      "input": "Fred again.. - Delilah (pull me out of this) (Club Flip)",
+      "expected": {
+        "artist": "Fred again..",
+        "title": "Delilah (pull me out of this)",
+        "version": "Club Flip"
+      }
+    },
+    {
+      "name": "version_mix",
+      "kind": "youtube_title",
+      "input": "Daft Punk - Da Funk (Original Mix)",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Da Funk",
+        "version": "Original Mix"
+      }
+    },
+    {
+      "name": "multi_paren_feat_version_noise",
+      "kind": "youtube_title",
+      "input": "Flume - Say It (feat. Tove Lo) (Illenium Remix) [Official Audio]",
+      "expected": {
+        "artist": "Flume",
+        "title": "Say It feat. Tove Lo",
+        "version": "Illenium Remix"
+      }
+    },
+    {
+      "name": "multi_paren_subtitle_version_noise",
+      "kind": "youtube_title",
+      "input": "Radiohead - Exit Music (For a Film) (Live at Glastonbury 2003) [HD]",
+      "expected": {
+        "artist": "Radiohead",
+        "title": "Exit Music (For a Film)",
+        "version": "Live at Glastonbury 2003"
+      }
+    },
+    {
+      "name": "multi_paren_non_version_preserved",
+      "kind": "youtube_title",
+      "input": "Radiohead - Exit Music (For a Film)",
+      "expected": {
+        "artist": "Radiohead",
+        "title": "Exit Music (For a Film)",
+        "version": null
+      }
+    },
+    {
+      "name": "multi_paren_two_versions",
+      "kind": "youtube_title",
+      "input": "Daft Punk - Around the World (Radio Edit) (2021 Remastered) [Official Video]",
+      "expected": {
+        "artist": "Daft Punk",
+        "title": "Around the World",
+        "version": "Radio Edit, 2021 Remastered"
+      }
+    },
+    {
+      "name": "hyphenated_artist_jay_z",
+      "kind": "youtube_title",
+      "input": "Jay-Z - 99 Problems (Official Video)",
+      "expected": {
+        "artist": "Jay-Z",
+        "title": "99 Problems",
+        "version": null
+      }
+    },
+    {
+      "name": "hyphenated_artist_alt_j_en_dash",
+      "kind": "youtube_title",
+      "input": "alt-J – Breezeblocks (Official Music Video)",
+      "expected": {
+        "artist": "alt-J",
+        "title": "Breezeblocks",
+        "version": null
+      }
+    },
+    {
+      "name": "hyphenated_artist_wu_tang",
+      "kind": "youtube_title",
+      "input": "Wu-Tang Clan - C.R.E.A.M.",
+      "expected": {
+        "artist": "Wu-Tang Clan",
+        "title": "C.R.E.A.M.",
+        "version": null
+      }
+    },
+    {
+      "name": "unicode_em_dash_and_curly_apostrophe",
+      "kind": "youtube_title",
+      "input": "Destiny’s Child — Say My Name (Official Video)",
+      "expected": {
+        "artist": "Destiny's Child",
+        "title": "Say My Name",
+        "version": null
+      }
+    },
+    {
+      "name": "unicode_horizontal_bar_and_diacritics",
+      "kind": "youtube_title",
+      "input": "Röyksopp ― Eple (Extended Mix) (2001)",
+      "expected": {
+        "artist": "Röyksopp",
+        "title": "Eple",
+        "version": "Extended Mix"
+      }
+    },
+    {
+      "name": "unicode_left_quote_and_backtick",
+      "kind": "textfile_line",
+      "input": "Guns N‘ Roses - Sweet Child O` Mine",
+      "expected": {
+        "artist": "Guns N' Roses",
+        "title": "Sweet Child O' Mine",
+        "version": null
+      }
+    },
+    {
+      "name": "title_by_artist_basic",
+      "kind": "youtube_title",
+      "input": "Creep by Radiohead",
+      "expected": {
+        "artist": "Radiohead",
+        "title": "Creep",
+        "version": null
+      }
+    },
+    {
+      "name": "title_by_artist_uppercase_and_version",
+      "kind": "youtube_title",
+      "input": "Creep BY Radiohead (Acoustic)",
+      "expected": {
+        "artist": "Radiohead",
+        "title": "Creep",
+        "version": "Acoustic"
+      }
+    },
+    {
+      "name": "title_by_artist_version_on_title_side",
+      "kind": "youtube_title",
+      "input": "Say It (Illenium Remix) by Flume [Official Audio]",
+      "expected": {
+        "artist": "Flume",
+        "title": "Say It",
+        "version": "Illenium Remix"
+      }
+    },
+    {
+      "name": "dash_wins_over_by_in_title",
+      "kind": "youtube_title",
+      "input": "Ben E. King - Stand by Me",
+      "expected": {
+        "artist": "Ben E. King",
+        "title": "Stand by Me",
+        "version": null
+      }
+    },
+    {
+      "name": "title_containing_by_with_by_separator",
+      "kind": "youtube_title",
+      "input": "Stand by Me by Ben E. King",
+      "expected": {
+        "artist": "Ben E. King",
+        "title": "Stand by Me",
+        "version": null
+      }
+    },
+    {
+      "name": "by_inside_parentheses_does_not_split",
+      "kind": "youtube_title",
+      "input": "Untitled Track (Produced by Metro Boomin)",
+      "expected": {
+        "artist": "",
+        "title": "Untitled Track (Produced by Metro Boomin)",
+        "version": null
+      }
+    },
+    {
+      "name": "textfile_leading_single_digit_dot",
+      "kind": "textfile_line",
+      "input": "1. Flume - Say It (Illenium Remix)",
+      "expected": {
+        "artist": "Flume",
+        "title": "Say It",
+        "version": "Illenium Remix"
+      }
+    },
+    {
+      "name": "textfile_leading_zero_padded_dot",
+      "kind": "textfile_line",
+      "input": "01. Burial – Archangel",
+      "expected": {
+        "artist": "Burial",
+        "title": "Archangel",
+        "version": null
+      }
+    },
+    {
+      "name": "textfile_leading_track_prefix_dash",
+      "kind": "textfile_line",
+      "input": "Track 1 - Destiny’s Child — Say My Name",
+      "expected": {
+        "artist": "Destiny's Child",
+        "title": "Say My Name",
+        "version": null
+      }
+    },
+    {
+      "name": "textfile_leading_track_prefix_by",
+      "kind": "textfile_line",
+      "input": "Track 12 - Windowlicker by Aphex Twin",
+      "expected": {
+        "artist": "Aphex Twin",
+        "title": "Windowlicker",
+        "version": null
+      }
+    },
+    {
+      "name": "textfile_numeric_band_name_preserved",
+      "kind": "textfile_line",
+      "input": "311 - Amber",
+      "expected": {
+        "artist": "311",
+        "title": "Amber",
+        "version": null
+      }
+    },
+    {
+      "name": "textfile_leading_num_dash_before_artist_dash",
+      "kind": "textfile_line",
+      "input": "01 - Burial - Archangel",
+      "expected": {
+        "artist": "Burial",
+        "title": "Archangel",
+        "version": null
+      }
+    },
+    {
+      "name": "youtube_does_not_strip_leading_number_prefix",
+      "kind": "youtube_title",
+      "input": "1. First Take - Bonus Track",
+      "expected": {
+        "artist": "1. First Take",
+        "title": "Bonus Track",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_plain_youtube_title",
+      "kind": "youtube_title",
+      "input": "Untitled Live Jam Session",
+      "expected": {
+        "artist": "",
+        "title": "Untitled Live Jam Session",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_trims_whitespace_keeps_raw_title",
+      "kind": "youtube_title",
+      "input": "   Back Around (Official Audio)   ",
+      "expected": {
+        "artist": "",
+        "title": "Back Around (Official Audio)",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_textfile_without_separator",
+      "kind": "textfile_line",
+      "input": "01. Burial Archangel",
+      "expected": {
+        "artist": "",
+        "title": "01. Burial Archangel",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_empty_artist_after_noise_strip",
+      "kind": "youtube_title",
+      "input": "(Official Video) - Orphan Title",
+      "expected": {
+        "artist": "",
+        "title": "(Official Video) - Orphan Title",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_empty_title_after_noise_strip",
+      "kind": "youtube_title",
+      "input": "Orphan Artist - (Official Audio)",
+      "expected": {
+        "artist": "",
+        "title": "Orphan Artist - (Official Audio)",
+        "version": null
+      }
+    },
+    {
+      "name": "unsplit_blank_input",
+      "kind": "youtube_title",
+      "input": "   ",
+      "expected": {
+        "artist": "",
+        "title": "",
+        "version": null
+      }
+    }
+  ]
+}

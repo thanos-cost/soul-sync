@@ -1,0 +1,137 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build and release Apple Silicon DMG
+    runs-on: macos-14
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          TAURI_VERSION="$(/usr/bin/plutil -extract version raw -o - webapp/src-tauri/tauri.conf.json)"
+          PKG_VERSION="$(node -p "require('./webapp/package.json').version")"
+          echo "Tag: $GITHUB_REF_NAME ($TAG_VERSION)"
+          echo "tauri.conf.json: $TAURI_VERSION"
+          echo "webapp/package.json: $PKG_VERSION"
+          if [ "$TAG_VERSION" != "$TAURI_VERSION" ] || [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
+            echo "error: tag version ($TAG_VERSION) must match tauri.conf.json ($TAURI_VERSION) and webapp/package.json ($PKG_VERSION)" >&2
+            exit 1
+          fi
+
+      - name: Ensure cmake is installed
+        run: command -v cmake >/dev/null 2>&1 || brew install cmake
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: webapp/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: webapp
+        run: npm ci
+
+      - name: Run full check suite
+        run: scripts/check.sh
+
+      - name: Build and verify .dmg
+        id: build
+        run: |
+          BUILD_LOG="$(mktemp)"
+          scripts/build-dmg.sh | tee "$BUILD_LOG"
+          DMG_PATH="$(tail -n 2 "$BUILD_LOG" | head -n 1)"
+          DMG_SHA256="$(tail -n 1 "$BUILD_LOG")"
+          rm -f "$BUILD_LOG"
+
+          if [ ! -f "$DMG_PATH" ]; then
+            echo "error: built .dmg not found at $DMG_PATH" >&2
+            exit 1
+          fi
+
+          DMG_NAME="$(basename "$DMG_PATH")"
+          RELEASE_DIR="$RUNNER_TEMP/release-assets"
+          mkdir -p "$RELEASE_DIR"
+          cp "$DMG_PATH" "$RELEASE_DIR/$DMG_NAME"
+          printf '%s  %s\n' "$DMG_SHA256" "$DMG_NAME" > "$RELEASE_DIR/SHA256SUMS.txt"
+
+          {
+            echo "dmg_name=$DMG_NAME"
+            echo "dmg_sha256=$DMG_SHA256"
+            echo "release_dir=$RELEASE_DIR"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: soulsync-macos-arm64-dmg
+          path: ${{ steps.build.outputs.release_dir }}/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DMG_NAME: ${{ steps.build.outputs.dmg_name }}
+          DMG_SHA256: ${{ steps.build.outputs.dmg_sha256 }}
+          RELEASE_DIR: ${{ steps.build.outputs.release_dir }}
+        run: |
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## Install (macOS 13 or later, Apple silicon)
+
+          1. Download \`${DMG_NAME}\` below and verify its checksum:
+             \`\`\`bash
+             shasum -a 256 -c SHA256SUMS.txt
+             \`\`\`
+          2. Open the \`.dmg\` and drag **SoulSync** into **Applications**.
+          3. **First launch (Gatekeeper):** Because this build is ad-hoc signed and not notarized with an Apple Developer ID, macOS will block the first open. Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to SoulSync.
+
+          **SHA-256:** \`${DMG_SHA256}\`
+          EOF
+
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG+=(--prerelease)
+          fi
+
+          gh release create "$TAG" \
+            "$RELEASE_DIR/$DMG_NAME" \
+            "$RELEASE_DIR/SHA256SUMS.txt" \
+            --title "SoulSync $TAG" \
+            --notes-file "$NOTES_FILE" \
+            --generate-notes \
+            "${PRERELEASE_FLAG[@]}"
+          rm -f "$NOTES_FILE"

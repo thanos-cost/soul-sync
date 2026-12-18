@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in SoulSync
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check existing issues first, and never paste real API keys, tokens, or Soulseek passwords into an issue.
+  - type: input
+    id: version
+    attributes:
+      label: SoulSync version
+      description: Release tag or git commit SHA
+      placeholder: "e.g. v2.0.0"
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version & chip
+      placeholder: "e.g. macOS 15.2, Apple M2"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open SoulSync
+        2. Go to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log output (optional)
+      description: Relevant lines from `~/Library/Application Support/com.soulsync.desktop/logs/engine.log`. Redact any personal paths or usernames.
+      render: text

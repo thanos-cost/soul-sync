@@ -1,0 +1,31 @@
+remote_configuration: false
+headless: true
+
+directories:
+  downloads: /Volumes/External/test-data/run/slskd/downloads
+  incomplete: /Volumes/External/test-data/run/slskd/incomplete
+
+shares:
+  directories:
+    - '[dest-Music]/Volumes/External/Music'
+    - '[share-Music]/Users/alice/Music'
+  filters:
+    - '\.DS_Store$'
+    - '\.ini$'
+    - 'Thumbs\.db$'
+    - '\.soulsync\.tmp\.'
+    - '\.soulsync-dest'
+    - '\.soulsync-desktop-tmp'
+
+web:
+  ip_address: "127.0.0.1"
+  port: 55200
+  content_path: "."
+  https:
+    disabled: true
+
+soulseek:
+  listen_port: 55201
+
+logger:
+  no_disk: false

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/soulsync-core",
+    "crates/soulsync-sync",
+    "crates/soulsync-test-support",
+    "webapp/src-tauri",
+]
+
+[workspace.package]
+license = "AGPL-3.0-only"
+
+# Decode audio at full speed via symphonia even in debug builds
+[profile.dev.package."*"]
+opt-level = 3

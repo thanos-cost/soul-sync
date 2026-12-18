@@ -1,0 +1,31 @@
+remote_configuration: false
+headless: true
+
+directories:
+  downloads: /Users/alice/Library/Application Support/com.soulsync.desktop/slskd/downloads
+  incomplete: /Users/alice/Library/Application Support/com.soulsync.desktop/slskd/incomplete
+
+shares:
+  directories:
+    - /Volumes/External/SoulseekSync
+    - /Users/alice/Archive
+  filters:
+    - '\.DS_Store$'
+    - '\.ini$'
+    - 'Thumbs\.db$'
+    - '\.soulsync\.tmp\.'
+    - '\.soulsync-dest'
+    - '\.soulsync-desktop-tmp'
+
+web:
+  ip_address: "127.0.0.1"
+  port: 54321
+  content_path: "."
+  https:
+    disabled: true
+
+soulseek:
+  listen_port: 50300
+
+logger:
+  no_disk: false

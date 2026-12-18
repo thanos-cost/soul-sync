@@ -1,0 +1,9 @@
+{
+  "version": "0.26.2",
+  "asset": "slskd-0.26.2-osx-arm64.zip",
+  "url": "https://github.com/slskd/slskd/releases/download/0.26.2/slskd-0.26.2-osx-arm64.zip",
+  "sha256": "18d3ebf7760cd93296b61f640c87b383b41a142cd445a04a633d3b596313ef85",
+  "binary_sha256": "de9b9a87a33663f5c1460b96b2c03a93dff9563a39f399d0ad64cd90c4f7d1c8",
+  "license_sha256": "20d71ecbd28812d94e2854bb8445254b942a04b66ef91c03c2c20753f98820cc",
+  "codesign_identifier": "com.soulsync.desktop.slskd"
+}

@@ -1,0 +1,162 @@
+{
+  "_comment": "Generated from shared/soulsync_core/track_id.py: sanitise_segment(input, fallback=\"\") and folder_key(input). An empty expected value means the desktop app rejects the name.",
+  "sanitise_segment": [
+    {
+      "name": "ascii_simple",
+      "input": "Warmup Set",
+      "expected": "Warmup Set"
+    },
+    {
+      "name": "forbidden_chars",
+      "input": "AC/DC: Live? <Best> \"Of\" |*\\",
+      "expected": "AC-DC- Live- -Best- -Of- ---"
+    },
+    {
+      "name": "only_forbidden",
+      "input": "///",
+      "expected": "---"
+    },
+    {
+      "name": "control_chars",
+      "input": "Tab\there\nnewline\u0000end",
+      "expected": "Tab here new line end"
+    },
+    {
+      "name": "vertical_tab_form_feed_and_separators",
+      "input": "a\u000bb\fc\u001cd\u001fe",
+      "expected": "a b c d e"
+    },
+    {
+      "name": "whitespace_runs",
+      "input": "  Deep   House  ",
+      "expected": "Deep House"
+    },
+    {
+      "name": "unicode_whitespace",
+      "input": "Deep House　Mix XY Z",
+      "expected": "Deep House Mix X Y Z"
+    },
+    {
+      "name": "zero_width_and_bom_kept",
+      "input": "Zero​Width﻿Bom᠎Mvs",
+      "expected": "Zero​Width﻿Bom᠎Mvs"
+    },
+    {
+      "name": "leading_dot",
+      "input": ".hidden",
+      "expected": "hidden"
+    },
+    {
+      "name": "leading_dots_and_spaces",
+      "input": " . .Name",
+      "expected": "Name"
+    },
+    {
+      "name": "trailing_dots_and_spaces",
+      "input": "Name. . ",
+      "expected": "Name"
+    },
+    {
+      "name": "dot_dot_traversal",
+      "input": "../etc/passwd",
+      "expected": "-etc-passwd"
+    },
+    {
+      "name": "dot_runs_in_middle",
+      "input": "a..b...c",
+      "expected": "a.b.c"
+    },
+    {
+      "name": "nfd_input_becomes_nfc",
+      "input": "Café del Mar",
+      "expected": "Café del Mar"
+    },
+    {
+      "name": "mixed",
+      "input": "  .Ibiza 2024: Sunset/Sunrise.. ",
+      "expected": "Ibiza 2024- Sunset-Sunrise"
+    },
+    {
+      "name": "emoji",
+      "input": "🎧 Sets",
+      "expected": "🎧 Sets"
+    },
+    {
+      "name": "empty",
+      "input": "",
+      "expected": ""
+    },
+    {
+      "name": "only_spaces",
+      "input": "   ",
+      "expected": ""
+    },
+    {
+      "name": "only_dots",
+      "input": "...",
+      "expected": ""
+    },
+    {
+      "name": "only_control_chars",
+      "input": "\u0000\u0001",
+      "expected": ""
+    },
+    {
+      "name": "long_ascii",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "long_multibyte",
+      "input": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+      "expected": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+    },
+    {
+      "name": "long_cut_before_trailing_dot",
+      "input": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. b",
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "name": "long_emoji",
+      "input": "🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶",
+      "expected": "🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶🎶"
+    }
+  ],
+  "folder_key": [
+    {
+      "name": "ascii_case",
+      "input": "Warmup",
+      "expected": "warmup"
+    },
+    {
+      "name": "sharp_s",
+      "input": "Straße",
+      "expected": "strasse"
+    },
+    {
+      "name": "nfd_upper",
+      "input": "CAFÉ",
+      "expected": "café"
+    },
+    {
+      "name": "greek_final_sigma",
+      "input": "ΣΊΣΥΦΟΣ",
+      "expected": "σίσυφοσ"
+    },
+    {
+      "name": "ligature",
+      "input": "ﬁle",
+      "expected": "file"
+    },
+    {
+      "name": "dotted_capital_i",
+      "input": "İstanbul",
+      "expected": "i̇stanbul"
+    },
+    {
+      "name": "already_folded",
+      "input": "deep house",
+      "expected": "deep house"
+    }
+  ]
+}

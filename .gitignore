@@ -1,0 +1,42 @@
+# Secrets — never commit your credentials
+.env
+
+# Runtime data (SQLite database, logs, text files, Spotify token)
+data/*
+# Keep the slskd config template for new installs
+!data/slskd/
+data/slskd/*
+!data/slskd/slskd.yml.example
+
+# slskd config contains real API key after setup
+# (slskd.yml.example is the safe template to commit)
+
+# Python cache & local test venv
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+*.egg-info/
+
+# macOS
+.DS_Store
+
+# Node & Frontend / Tauri build artifacts
+node_modules/
+webapp/dist/
+/target/
+
+# Local editor, AI, and scratch artifacts
+.planning/
+.context/
+.claude/
+.claude.json
+.audit/
+.impeccable/
+CLAUDE.md
+AGENTS.md
+
+# Local build/dev artifacts
+/package.json
+/package-lock.json
+docs/autonomous-verify/

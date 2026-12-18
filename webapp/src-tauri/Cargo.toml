@@ -1,0 +1,65 @@
+[package]
+name = "soulsync_desktop"
+version = "2.0.0"
+description = "SoulSync v2 Native macOS Desktop App"
+authors = ["SoulSync"]
+edition = "2021"
+license.workspace = true
+default-run = "soulsync"
+
+[lib]
+name = "soulsync_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "soulsync"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+soulsync-core = { path = "../../crates/soulsync-core" }
+soulsync-sync = { path = "../../crates/soulsync-sync" }
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+axum = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+http = "1"
+tokio = { version = "1", features = ["full"] }
+chrono = { version = "0.4", features = ["clock"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+libc = "0.2"
+rand = "0.8"
+sha2 = "0.10"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Used by the debug-build snapshot hook in src/dev_drive.rs. All five crates are already in
+# Cargo.lock through tauri and wry, so this adds no new packages.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSError", "NSString", "NSProcessInfo", "NSNotification", "NSOperation", "block2", "NSAppleEventManager", "NSAppleEventDescriptor", "objc2-core-services"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSResponder", "NSWindow", "NSWorkspace"] }
+# The "Open at login" login item (src/login_item.rs): SMAppService.mainApp.
+objc2-service-management = { version = "0.3.2", default-features = false, features = ["std", "SMAppService", "SMErrors", "objc2", "objc2-foundation"] }
+objc2-web-kit = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-app-kit", "WKWebView", "WKSnapshotConfiguration", "WKWebViewConfiguration", "WKPreferences"] }
+
+[dev-dependencies]
+lofty = "0.25.5"
+rusqlite = { version = "0.32", features = ["bundled"] }
+soulsync-core = { path = "../../crates/soulsync-core", features = ["test-support"] }
+soulsync-sync = { path = "../../crates/soulsync-sync", features = ["test-support"] }
+soulsync-test-support = { path = "../../crates/soulsync-test-support" }
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[[test]]
+name = "sigterm_process"
+path = "tests/sigterm_process.rs"
+harness = false

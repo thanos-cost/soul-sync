@@ -1,0 +1,96 @@
+{
+  "track_ids": [
+    {
+      "name": "ascii_simple",
+      "root_key": "dest",
+      "rel_posix_path": "My Playlist/Artist - Track.flac",
+      "expected": "e8728d2247e5586b"
+    },
+    {
+      "name": "nested_album",
+      "root_key": "dest",
+      "rel_posix_path": "Discogs/Radiohead - OK Computer/01 - Airbag.flac",
+      "expected": "f931432befb40d36"
+    },
+    {
+      "name": "share_root",
+      "root_key": "share",
+      "rel_posix_path": "Vinyl Rips/Jazz/01 Track.aiff",
+      "expected": "cce6d9f69a9e5188"
+    },
+    {
+      "name": "unicode_nfc",
+      "root_key": "dest",
+      "rel_posix_path": "Caf\u00e9 del Mar/Bj\u00f6rk - J\u00f3ga.flac",
+      "expected": "531b6c45d622051a"
+    },
+    {
+      "name": "unicode_nfd",
+      "root_key": "dest",
+      "rel_posix_path": "Cafe\u0301 del Mar/Bjo\u0308rk - Jo\u0301ga.flac",
+      "expected": "531b6c45d622051a"
+    },
+    {
+      "name": "cjk_unicode",
+      "root_key": "dest",
+      "rel_posix_path": "\u6771\u4eac\u30d7\u30ec\u30a4\u30ea\u30b9\u30c8/\u5742\u672c\u9f8d\u4e00 - Merry Christmas.flac",
+      "expected": "14c499ba123919ef"
+    },
+    {
+      "name": "sanitised_slash_playlist",
+      "root_key": "dest",
+      "rel_posix_path": "DJ Harvey - Pikes inspiration 2017-18/03. Move D - The Golden Pudelizer (feat. X).mp3",
+      "expected": "011b76313281f375"
+    },
+    {
+      "name": "root_level_file",
+      "root_key": "dest",
+      "rel_posix_path": "Standalone Track.wav",
+      "expected": "8ca95fdada579118"
+    },
+    {
+      "name": "deep_nested_slashes",
+      "root_key": "share",
+      "rel_posix_path": "A/B/C/D/E - Track (Remix) [2026].m4a",
+      "expected": "e896f009c1477127"
+    }
+  ],
+  "playlist_ids": [
+    {
+      "name": "root_playlist",
+      "root_key": "dest",
+      "folder_rel_path": "",
+      "expected": "bd92be495665c331"
+    },
+    {
+      "name": "simple_playlist",
+      "root_key": "dest",
+      "folder_rel_path": "My Playlist",
+      "expected": "39f0b43105a83f3b"
+    },
+    {
+      "name": "nested_album_playlist",
+      "root_key": "dest",
+      "folder_rel_path": "Discogs/Radiohead - OK Computer",
+      "expected": "cf760f0ce0a4d351"
+    },
+    {
+      "name": "unicode_nfc_playlist",
+      "root_key": "dest",
+      "folder_rel_path": "Caf\u00e9 del Mar",
+      "expected": "0cdf72685794e8b7"
+    },
+    {
+      "name": "unicode_nfd_playlist",
+      "root_key": "dest",
+      "folder_rel_path": "Cafe\u0301 del Mar",
+      "expected": "0cdf72685794e8b7"
+    },
+    {
+      "name": "share_root_playlist",
+      "root_key": "share",
+      "folder_rel_path": "2026-03",
+      "expected": "7e369edc36cb2da3"
+    }
+  ]
+}

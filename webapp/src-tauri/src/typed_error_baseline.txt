@@ -1,0 +1,56 @@
+# Phase 0 legacy public crate APIs exempt from CODING_STANDARDS.md rule 4.
+# Format: <workspace-relative-path> <symbol>
+#
+# Never add entries to this file. Migrate listed functions to typed error enums
+# and remove their lines here; stale entries fail the invariant test.
+crates/soulsync-core/src/analysis/keyfinder.rs KeyFinderSession::new
+crates/soulsync-core/src/audio_decode.rs decode_mono
+crates/soulsync-core/src/audio_decode.rs decode_mono_with_rate
+crates/soulsync-core/src/file_ops.rs ensure_temp_dir
+crates/soulsync-core/src/fill_empty_writer.rs prepare_fill_empty
+crates/soulsync-core/src/library/fill_empty.rs LibraryState::flush_pending_fill_empty_writes
+crates/soulsync-core/src/library/fill_empty.rs LibraryState::flush_pending_fill_empty_writes_except
+crates/soulsync-core/src/library/mod.rs LibraryState::create_tag
+crates/soulsync-core/src/library/mod.rs LibraryState::delete_tag
+crates/soulsync-core/src/library/mod.rs LibraryState::ensure_scanned
+crates/soulsync-core/src/library/mod.rs LibraryState::folder_tree
+crates/soulsync-core/src/library/mod.rs LibraryState::get_playlist
+crates/soulsync-core/src/library/mod.rs LibraryState::get_track
+crates/soulsync-core/src/library/mod.rs LibraryState::list_playlists
+crates/soulsync-core/src/library/mod.rs LibraryState::list_roots
+crates/soulsync-core/src/library/mod.rs LibraryState::list_tags
+crates/soulsync-core/src/library/mod.rs LibraryState::list_tracks
+crates/soulsync-core/src/library/mod.rs LibraryState::new
+crates/soulsync-core/src/library/mod.rs LibraryState::recolour_tag
+crates/soulsync-core/src/library/mod.rs LibraryState::record_analysis
+crates/soulsync-core/src/library/mod.rs LibraryState::rename_tag
+crates/soulsync-core/src/library/mod.rs LibraryState::rescan
+crates/soulsync-core/src/library/mod.rs LibraryState::search_tracks
+crates/soulsync-core/src/library/mod.rs LibraryState::set_track_tags
+crates/soulsync-core/src/library/mutate.rs LibraryState::create_folder
+crates/soulsync-core/src/library/mutate.rs LibraryState::delete_track
+crates/soulsync-core/src/library/mutate.rs LibraryState::move_tracks
+crates/soulsync-core/src/library/mutate.rs LibraryState::rename_folder
+crates/soulsync-core/src/library_db.rs LibraryDb::analysis_records
+crates/soulsync-core/src/library_db.rs LibraryDb::create_tag
+crates/soulsync-core/src/library_db.rs LibraryDb::delete_tag
+crates/soulsync-core/src/library_db.rs LibraryDb::file_tag_ids
+crates/soulsync-core/src/library_db.rs LibraryDb::holds_pending_fill_empty_write
+crates/soulsync-core/src/library_db.rs LibraryDb::list_tags
+crates/soulsync-core/src/library_db.rs LibraryDb::mark_vanished
+crates/soulsync-core/src/library_db.rs LibraryDb::pending_fill_empty_writes
+crates/soulsync-core/src/library_db.rs LibraryDb::recolour_tag
+crates/soulsync-core/src/library_db.rs LibraryDb::reconcile
+crates/soulsync-core/src/library_db.rs LibraryDb::record_fill_empty_written
+crates/soulsync-core/src/library_db.rs LibraryDb::rename_tag
+crates/soulsync-core/src/library_db.rs LibraryDb::rewrite_path_prefix
+crates/soulsync-core/src/library_db.rs LibraryDb::set_file_identity
+crates/soulsync-core/src/library_db.rs LibraryDb::set_file_path
+crates/soulsync-core/src/library_db.rs LibraryDb::set_file_tags
+crates/soulsync-core/src/library_db.rs LibraryDb::set_fill_empty_write
+crates/soulsync-core/src/library_db.rs LibraryDb::store_analysis
+crates/soulsync-core/src/waveform.rs WaveformService::new
+crates/soulsync-core/src/waveform.rs decode_waveform_peaks
+crates/soulsync-core/src/waveform.rs rekey_waveform_after_fill_empty_write
+crates/soulsync-core/src/waveform.rs rekey_waveform_row
+crates/soulsync-core/src/waveform.rs rekey_waveform_rows

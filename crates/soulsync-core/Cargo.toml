@@ -1,0 +1,53 @@
+[package]
+name = "soulsync-core"
+version = "2.0.0"
+description = "Core library, app database, and audio analysis crate for SoulSync"
+authors = ["SoulSync"]
+edition = "2021"
+license.workspace = true
+
+[features]
+# Exposes test-only LibraryState hooks (`flush_pending_fill_empty_writes` and
+# `set_temp_dir_for_test`) for downstream shell and integration tests.
+test-support = []
+
+[build-dependencies]
+# Native key analyzer: build.rs checks and unpacks the tarballs in vendor/, builds FFTW
+# with cmake and compiles libKeyFinder and native/kf_shim.cpp with cc.
+cc = { version = "1", features = ["parallel"] }
+cmake = "0.1"
+flate2 = "1"
+sha2 = "0.10"
+tar = { version = "0.4", default-features = false }
+
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", features = ["clock"] }
+hex = "0.4"
+libc = "0.2"
+lofty = "0.25.5"
+rand = "0.8"
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustfft = "6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+symphonia = { version = "0.5", features = ["flac", "mp3", "aiff", "wav", "isomp4", "alac", "ogg", "vorbis", "pcm", "aac", "opt-simd"] }
+tracing = "0.1"
+# Detected BPM: runs the tempo-cnn fcn model in vendor/tempocnn-fcn.onnx. Default features stay off so it
+# does not pull in the transformer operators.
+tract-onnx = { version = "=0.23.11", default-features = false }
+unicase = "2"
+unicode-normalization = "0.1"
+walkdir = "2"
+
+# Used by the Trash move in src/file_ops.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
+
+[dev-dependencies]
+soulsync-test-support = { path = "../soulsync-test-support" }
+tempfile = "3"
+# The BPM analyzer before tempo-cnn. Only examples/tempo_gate.rs uses it, to rerun the accuracy gate.
+# Default features stay off so it does not pull in symphonia 0.6.
+stratum-dsp = { version = "=2.2.0", default-features = false }

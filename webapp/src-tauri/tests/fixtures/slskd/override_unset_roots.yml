@@ -1,0 +1,29 @@
+remote_configuration: false
+headless: true
+
+directories:
+  downloads: /Volumes/External/test-data/run/slskd/downloads
+  incomplete: /Volumes/External/test-data/run/slskd/incomplete
+
+shares:
+  directories: []
+  filters:
+    - '\.DS_Store$'
+    - '\.ini$'
+    - 'Thumbs\.db$'
+    - '\.soulsync\.tmp\.'
+    - '\.soulsync-dest'
+    - '\.soulsync-desktop-tmp'
+
+web:
+  ip_address: "127.0.0.1"
+  port: 55100
+  content_path: "."
+  https:
+    disabled: true
+
+soulseek:
+  listen_port: 55101
+
+logger:
+  no_disk: false

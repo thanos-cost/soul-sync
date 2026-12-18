@@ -1,0 +1,45 @@
+[package]
+name = "soulsync-sync"
+version = "2.0.0"
+description = "Sync engine crate for SoulSync"
+authors = ["SoulSync"]
+edition = "2021"
+license.workspace = true
+
+[features]
+# Compiles the importer's legacy fixture builder (`importer::fixture`) and the
+# `make_import_fixture` example. Release builds never enable it.
+test-support = []
+
+[dependencies]
+base64 = "0.23"
+chrono = { version = "0.4", features = ["clock"] }
+hex = "0.4"
+libc = "0.2"
+percent-encoding = "2"
+rand = "0.8"
+regex = "1"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "query", "rustls", "stream"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+soulsync-core = { path = "../soulsync-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "net", "io-util"] }
+tracing = "0.1"
+unicase = "2"
+unicode-normalization = "0.1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+# The crate's own integration tests and examples use the legacy fixture builder.
+soulsync-sync = { path = ".", features = ["test-support"] }
+soulsync-test-support = { path = "../soulsync-test-support" }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+
+[[example]]
+name = "make_import_fixture"
+required-features = ["test-support"]

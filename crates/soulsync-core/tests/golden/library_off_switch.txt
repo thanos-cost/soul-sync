@@ -1,0 +1,99 @@
+== create_tag
+CustomTag { id: 1, name: "Opener", colour: "#F87171", track_count: 0 } CustomTag { id: 2, name: "Peak Time", colour: "#FB923C", track_count: 0 }
+== set_track_tags add
+["9180d755befc1a15 [1, 2]", "eba8c477a5f42d5a [1, 2]"]
+== set_track_tags remove
+["eba8c477a5f42d5a [1]"]
+== move_tracks
+[IdChange { old_id: "815b345ebff97aff", new_id: "3ad7d82b56944cfb" }] []
+== rename_folder Warmup -> Unsorted
+folder=2de7b07c932f90a3 Unsorted 3 track_ids=["3ad7d82b56944cfb>f9eb6be03175ac0f", "9180d755befc1a15>f75a2ddbe11b0b18", "b33dca008c2a8959>adf530298905dc91"] folder_ids=["5f4198b49b8500d3>9aef2008c812b0fa", "d6fdc8336b707563>2de7b07c932f90a3"]
+== rename_folder Unsorted -> 2026-01
+folder=f6e140f53abdd246 2026-01 3 track_ids=["adf530298905dc91>ec079202fba97148", "f75a2ddbe11b0b18>912fc5e0ac985c61", "f9eb6be03175ac0f>d8c346a4d089f2dd"] folder_ids=["2de7b07c932f90a3>f6e140f53abdd246", "9aef2008c812b0fa>20d31e2b745d2ddd"]
+== rename_folder 2026-01/Deep -> Deeper Still
+folder=10060bf9494619a7 2026-01/Deeper Still 1 track_ids=["ec079202fba97148>628f04a5c74b52dc"] folder_ids=["20d31e2b745d2ddd>10060bf9494619a7"]
+== rename_folder Peak -> PEAK
+folder=8a6150e8a93d8b15 PEAK 1 track_ids=["eba8c477a5f42d5a>ade81132e89d1e50"] folder_ids=["2eff7b6e2fc424a5>8a6150e8a93d8b15"]
+== rename_folder share Balearic -> Balearic Beat
+folder=6071268206e1c5e1 Balearic Beat
+== create_folder
+bee008471649c227 Sunday Set
+== resolve_stream old opener ID
+Some("2026-01/Artist - Opener.wav")
+== rescan
+RescanResult { playlists: 3, tracks: 6 }
+== list_tracks
+d8c346a4d089f2dd dest 2026-01/Artist - Closer.wav []
+912fc5e0ac985c61 dest 2026-01/Artist - Opener.wav [1, 2]
+628f04a5c74b52dc dest 2026-01/Deeper Still/Artist - Deeper.wav []
+c5a2a837ebde40ac share Balearic Beat/Artist - Sunset.wav []
+396977008ca9ff1f share Balearic Beat/Edits/Artist - Edit.wav []
+ade81132e89d1e50 dest PEAK/Artist - Banger.wav [1]
+== folder_tree
+bd92be495665c331 dest  4
+f6e140f53abdd246 dest 2026-01 3
+10060bf9494619a7 dest 2026-01/Deeper Still 1
+8a6150e8a93d8b15 dest PEAK 1
+bee008471649c227 dest Sunday Set 0
+05c8bcc846f9122d share  2
+6071268206e1c5e1 share Balearic Beat 2
+a3c6cd6289b077d4 share Balearic Beat/Edits 1
+== list_tags
+[CustomTag { id: 1, name: "Opener", colour: "#F87171", track_count: 2 }, CustomTag { id: 2, name: "Peak Time", colour: "#FB923C", track_count: 1 }]
+== library changes
+Rescan track_ids=[] folder_ids=[] tracks=[]
+Rescan track_ids=[] folder_ids=[] tracks=[]
+Tags track_ids=[] folder_ids=[] tracks=[]
+Tags track_ids=[] folder_ids=[] tracks=[]
+Tags track_ids=[] folder_ids=[] tracks=["9180d755befc1a15 Warmup/Artist - Opener.wav [1, 2]", "eba8c477a5f42d5a Peak/Artist - Banger.wav [1, 2]"]
+Tags track_ids=[] folder_ids=[] tracks=["eba8c477a5f42d5a Peak/Artist - Banger.wav [1]"]
+Move track_ids=["815b345ebff97aff>3ad7d82b56944cfb"] folder_ids=[] tracks=["3ad7d82b56944cfb Warmup/Artist - Closer.wav []"]
+Folder track_ids=["3ad7d82b56944cfb>f9eb6be03175ac0f", "9180d755befc1a15>f75a2ddbe11b0b18", "b33dca008c2a8959>adf530298905dc91"] folder_ids=["5f4198b49b8500d3>9aef2008c812b0fa", "d6fdc8336b707563>2de7b07c932f90a3"] tracks=["adf530298905dc91 Unsorted/Deep/Artist - Deeper.wav []", "f75a2ddbe11b0b18 Unsorted/Artist - Opener.wav [1, 2]", "f9eb6be03175ac0f Unsorted/Artist - Closer.wav []"]
+Folder track_ids=["adf530298905dc91>ec079202fba97148", "f75a2ddbe11b0b18>912fc5e0ac985c61", "f9eb6be03175ac0f>d8c346a4d089f2dd"] folder_ids=["2de7b07c932f90a3>f6e140f53abdd246", "9aef2008c812b0fa>20d31e2b745d2ddd"] tracks=["912fc5e0ac985c61 2026-01/Artist - Opener.wav [1, 2]", "d8c346a4d089f2dd 2026-01/Artist - Closer.wav []", "ec079202fba97148 2026-01/Deep/Artist - Deeper.wav []"]
+Folder track_ids=["ec079202fba97148>628f04a5c74b52dc"] folder_ids=["20d31e2b745d2ddd>10060bf9494619a7"] tracks=["628f04a5c74b52dc 2026-01/Deeper Still/Artist - Deeper.wav []"]
+Folder track_ids=["eba8c477a5f42d5a>ade81132e89d1e50"] folder_ids=["2eff7b6e2fc424a5>8a6150e8a93d8b15"] tracks=["ade81132e89d1e50 PEAK/Artist - Banger.wav [1]"]
+Folder track_ids=["00ab164b2fa25c4b>c5a2a837ebde40ac", "8193a70c6291d046>396977008ca9ff1f"] folder_ids=["94e6562e16ab3659>6071268206e1c5e1", "a8bfee0339def609>a3c6cd6289b077d4"] tracks=["396977008ca9ff1f Balearic Beat/Edits/Artist - Edit.wav []", "c5a2a837ebde40ac Balearic Beat/Artist - Sunset.wav []"]
+Folder track_ids=[] folder_ids=[] tracks=[]
+Rescan track_ids=[] folder_ids=[] tracks=[]
+== disk
+dir SoulseekSync
+file SoulseekSync/.soulsync-dest
+dir SoulseekSync/2026-01
+file SoulseekSync/2026-01/Artist - Closer.wav
+file SoulseekSync/2026-01/Artist - Opener.wav
+dir SoulseekSync/2026-01/Deeper Still
+file SoulseekSync/2026-01/Deeper Still/Artist - Deeper.wav
+dir SoulseekSync/PEAK
+file SoulseekSync/PEAK/Artist - Banger.wav
+dir SoulseekSync/Sunday Set
+dir Share
+dir Share/Balearic Beat
+file Share/Balearic Beat/Artist - Sunset.wav
+dir Share/Balearic Beat/Edits
+file Share/Balearic Beat/Edits/Artist - Edit.wav
+== app database rows
+table analysis
+table file_tags
+  file_id=4 tag_id=1 added_at=<time>
+  file_id=4 tag_id=2 added_at=<time>
+  file_id=1 tag_id=1 added_at=<time>
+table files
+  file_id=1 abs_path=<tmp>/SoulseekSync/PEAK/Artist - Banger.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+  file_id=2 abs_path=<tmp>/SoulseekSync/2026-01/Artist - Closer.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+  file_id=3 abs_path=<tmp>/SoulseekSync/2026-01/Deeper Still/Artist - Deeper.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+  file_id=4 abs_path=<tmp>/SoulseekSync/2026-01/Artist - Opener.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+  file_id=5 abs_path=<tmp>/Share/Balearic Beat/Artist - Sunset.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+  file_id=6 abs_path=<tmp>/Share/Balearic Beat/Edits/Artist - Edit.wav inode=matches_disk:true size_bytes=51244 mtime_ns=matches_disk:true last_seen_at=<time> vanished_at=NULL
+table schema_migrations
+  scope=core version=1 applied_at=<time>
+  scope=core version=2 applied_at=<time>
+  scope=core version=3 applied_at=<time>
+  scope=core version=4 applied_at=<time>
+table settings
+  key=library.dest_root value=<tmp>/SoulseekSync updated_at=<time>
+  key=library.dest_sentinel_uuid value=off-switch-uuid updated_at=<time>
+  key=library.share_root value=<tmp>/Share updated_at=<time>
+table tags
+  tag_id=1 name=Opener name_key=opener created_at=<time> colour=#F87171
+  tag_id=2 name=Peak Time name_key=peak time created_at=<time> colour=#FB923C
+

@@ -1,0 +1,11 @@
+[package]
+name = "soulsync-test-support"
+version = "2.0.0"
+description = "Test-only helpers shared across SoulSync workspace test suites"
+authors = ["SoulSync"]
+edition = "2021"
+license.workspace = true
+publish = false
+
+[dependencies]
+tracing = "0.1"
