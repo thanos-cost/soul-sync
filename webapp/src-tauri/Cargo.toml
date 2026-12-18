@@ -57,7 +57,7 @@ soulsync-core = { path = "../../crates/soulsync-core", features = ["test-support
 soulsync-sync = { path = "../../crates/soulsync-sync", features = ["test-support"] }
 soulsync-test-support = { path = "../../crates/soulsync-test-support" }
 tempfile = "3"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [[test]]
 name = "sigterm_process"
