@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-release:
     name: Build and release Apple Silicon DMG
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 120
     permissions:
       contents: write

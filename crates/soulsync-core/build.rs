@@ -55,6 +55,9 @@ fn build_key_analyzer() {
         .define("ENABLE_FLOAT", "OFF")
         .define("DISABLE_FORTRAN", "ON")
         .define("CMAKE_OSX_DEPLOYMENT_TARGET", "11.0")
+        // FFTW 3.3.10 declares cmake_minimum_required 3.0, which CMake 4 refuses without this.
+        // CMake 3 ignores it.
+        .define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
         .profile("Release")
         .build();
     println!(

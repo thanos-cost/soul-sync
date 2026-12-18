@@ -16,7 +16,7 @@ concurrency:
 jobs:
   check:
     name: Check (macOS Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 75
     steps:
       - name: Checkout
