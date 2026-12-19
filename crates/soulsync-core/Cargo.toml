@@ -39,7 +39,7 @@ tracing = "0.1"
 tract-onnx = { version = "=0.23.11", default-features = false }
 unicase = "2"
 unicode-normalization = "0.1"
-walkdir = "2"
+walkdir = "3"
 
 # Used by the Trash move in src/file_ops.rs.
 [target.'cfg(target_os = "macos")'.dependencies]
