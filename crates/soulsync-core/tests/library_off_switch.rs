@@ -173,11 +173,7 @@ impl Fixture {
                     writeln!(out, "table {table}").unwrap();
                     let mut stmt =
                         conn.prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid"))?;
-                    let names: Vec<String> = stmt
-                        .column_names()
-                        .into_iter()
-                        .map(str::to_string)
-                        .collect();
+                    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
                     let mut rows = stmt.query([])?;
                     while let Some(row) = rows.next()? {
                         let mut cells = Vec::new();

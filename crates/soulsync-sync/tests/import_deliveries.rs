@@ -477,7 +477,7 @@ fn album_deliveries_count_delivered_album_memberships_the_way_songs_db_counts_th
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .expect("open songs.db");
-    let delivered_albums: usize = songs_db
+    let delivered_albums: i64 = songs_db
         .query_row(
             "SELECT COUNT(*) FROM source_songs m JOIN songs s ON s.source_id = m.song_id
              WHERE m.status = 'delivered' AND s.search_mode = 'album'",
