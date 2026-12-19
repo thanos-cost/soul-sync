@@ -70,7 +70,7 @@ export function Sidebar({ onOpenCommandPalette }: SidebarProps) {
             src="/icon.svg"
             alt={collapsed ? "SoulSync" : ""}
             draggable={false}
-            className="-m-1 h-10 w-10 flex-shrink-0"
+            className="-m-1 h-10 w-10 max-w-none flex-shrink-0"
           />
           {!collapsed && (
             <div className="min-w-0">
