@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -31,5 +33,21 @@ describe("Sidebar collapse and expand", () => {
     await user.click(expand);
     expect(aside).toHaveClass("w-[252px]");
     expect(screen.getByRole("button", { name: "Collapse sidebar" }).parentElement).not.toHaveClass("flex-col");
+  });
+});
+
+describe("Sidebar logo", () => {
+  it("shows the Orbit app icon, the same art as docs/brand/icon.svg", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <Sidebar onOpenCommandPalette={() => {}} />
+      </MemoryRouter>
+    );
+    const logo = container.querySelector("aside img");
+    expect(logo).toHaveAttribute("src", "/icon.svg");
+
+    const served = readFileSync(resolve(__dirname, "../../public/icon.svg"));
+    const brand = readFileSync(resolve(__dirname, "../../../docs/brand/icon.svg"));
+    expect(served.equals(brand)).toBe(true);
   });
 });
