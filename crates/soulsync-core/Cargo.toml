@@ -27,7 +27,7 @@ hex = "0.4"
 libc = "0.2"
 lofty = "0.25.5"
 rand = "0.8"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 rustfft = "6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
