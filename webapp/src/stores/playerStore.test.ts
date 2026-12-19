@@ -55,11 +55,11 @@ function createFakeEngine(unplayableFormats: string[] = []) {
     canPlayTrack: vi.fn((track) => !blocked.has(track.format.toUpperCase())),
     loadAndPlay: vi.fn(async () => {}),
     play: vi.fn(async () => {}),
-    pause: vi.fn(),
-    stop: vi.fn(),
-    seek: vi.fn(),
-    setVolume: vi.fn(),
-    setMuted: vi.fn(),
+    pause: vi.fn<AudioEnginePort["pause"]>(),
+    stop: vi.fn<AudioEnginePort["stop"]>(),
+    seek: vi.fn<AudioEnginePort["seek"]>(),
+    setVolume: vi.fn<AudioEnginePort["setVolume"]>(),
+    setMuted: vi.fn<AudioEnginePort["setMuted"]>(),
     bindEvents: vi.fn((ev) => {
       events = ev;
       return () => {

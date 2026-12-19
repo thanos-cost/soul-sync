@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { useState } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { getAdapters, setAdaptersForTest, type LibraryOrganizer } from "../adapters";
-import { usePlayerStore } from "../stores/playerStore";
+import { usePlayerStore, type PlayerState } from "../stores/playerStore";
 import { useTagStore } from "../stores/tagStore";
 import { useToastStore } from "../stores/toastStore";
 import type { Track } from "../types/library";
@@ -486,9 +486,9 @@ describe("TrackList column sort", () => {
 });
 
 describe("TrackList row delete", () => {
-  let deleteTrack: ReturnType<typeof vi.fn>;
-  let playTrack: ReturnType<typeof vi.fn>;
-  let forgetTrack: ReturnType<typeof vi.fn>;
+  let deleteTrack: Mock<LibraryOrganizer["deleteTrack"]>;
+  let playTrack: Mock<PlayerState["playTrack"]>;
+  let forgetTrack: Mock<PlayerState["forgetTrack"]>;
 
   beforeEach(() => {
     deleteTrack = vi.fn(async () => {});
@@ -565,7 +565,7 @@ describe("TrackList row tag button", () => {
     createTag: ReturnType<typeof vi.fn>;
     setTrackTags: ReturnType<typeof vi.fn>;
   };
-  let playTrack: ReturnType<typeof vi.fn>;
+  let playTrack: Mock<PlayerState["playTrack"]>;
   let rowTracks: Track[];
 
   beforeEach(() => {
