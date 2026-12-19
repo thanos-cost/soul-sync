@@ -3320,6 +3320,127 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_mp3_with_a_broken_lyrics3_tag_scans_with_its_file_tags_and_takes_a_fill_empty_write() {
+        use crate::fill_empty_writer::{prepare_fill_empty, PrepareOutcome};
+
+        // An ID3v1 tag, which follows a Lyrics3 tag at the end of an MP3.
+        let mut id3v1 = b"TAG".to_vec();
+        for field in [&b"V1 Title"[..], b"V1 Artist", b"V1 Album"] {
+            id3v1.extend_from_slice(field);
+            id3v1.resize(id3v1.len() + 30 - field.len(), 0);
+        }
+        id3v1.extend_from_slice(b"2001");
+        id3v1.resize(127, 0);
+        id3v1.push(0xff);
+        assert_eq!(id3v1.len(), 128);
+
+        // A Lyrics3 v2 tag: the body, its 6-digit size and the LYRICS200 footer.
+        let lyrics3v2 = |body: &[u8]| {
+            let mut tag = body.to_vec();
+            tag.extend_from_slice(format!("{:06}", body.len()).as_bytes());
+            tag.extend_from_slice(b"LYRICS200");
+            tag
+        };
+        let broken_lyrics3 = [
+            (
+                "field size past the end",
+                lyrics3v2(b"LYRICSBEGININD00003110LYR00500short"),
+            ),
+            (
+                "LYRICSEND footer with no LYRICSBEGIN",
+                b"LYRICSEND".to_vec(),
+            ),
+            (
+                "LYRICS200 footer with no header",
+                b"000000LYRICS200".to_vec(),
+            ),
+            (
+                "non-numeric field size",
+                lyrics3v2(b"LYRICSBEGININD00003110LYR0001xabc"),
+            ),
+        ];
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dest_dir = tmp.path().join("SoulseekSync");
+        let folder = dest_dir.join("Lyrics3");
+        fs::create_dir_all(&folder).unwrap();
+        // Tagged "Silent Tune" by "Fixture Artist" in ID3v2.3.
+        let mp3 = fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../shared/fixtures/tags/writer_empty_v23.mp3"),
+        )
+        .unwrap();
+        // The control file has the same ID3v1 tag and no Lyrics3 tag.
+        fs::write(folder.join("control.mp3"), [&mp3[..], &id3v1].concat()).unwrap();
+        for (n, (_, lyrics3)) in broken_lyrics3.iter().enumerate() {
+            fs::write(
+                folder.join(format!("broken {n}.mp3")),
+                [&mp3[..], lyrics3, &id3v1].concat(),
+            )
+            .unwrap();
+        }
+        let state = test_state(
+            tmp.path().to_path_buf(),
+            tmp.path().join("library_cache.db"),
+        );
+        state
+            .set_library_root(dest_dir.to_string_lossy().into_owned())
+            .unwrap();
+        let dest_dir = dest_dir.canonicalize().unwrap();
+
+        let fields = |t: &Track| {
+            format!(
+                "{} | {} | {} | {:?} | {:?} | {}",
+                t.title, t.artist, t.duration_secs, t.bitrate, t.sample_rate, t.format,
+            )
+        };
+        let before = state.list_tracks(Some("dest")).unwrap();
+        let control = before
+            .iter()
+            .find(|t| t.filename == "control.mp3")
+            .expect("control track");
+        assert_eq!(
+            (control.title.as_str(), control.artist.as_str()),
+            ("Silent Tune", "Fixture Artist")
+        );
+        assert!(control.duration_secs > 0.0);
+        let temp_dir = tmp.path().join(".soulsync-desktop-tmp");
+        for (n, (form, _)) in broken_lyrics3.iter().enumerate() {
+            let filename = format!("broken {n}.mp3");
+            let track = before
+                .iter()
+                .find(|t| t.filename == filename)
+                .unwrap_or_else(|| panic!("{form}: no track"));
+            assert_eq!(fields(track), fields(control), "{form}");
+
+            let path = dest_dir.join(&track.rel_path);
+            match prepare_fill_empty(&path, &temp_dir, Some(a_minor()), Some(123.4), None) {
+                Ok(PrepareOutcome::Ready(prepared)) => prepared.commit_over(&path).unwrap(),
+                other => panic!("{form}: expected a prepared write, got {other:?}"),
+            }
+        }
+
+        state.rescan(None).unwrap();
+        let after = state.list_tracks(Some("dest")).unwrap();
+        for (n, (form, _)) in broken_lyrics3.iter().enumerate() {
+            let filename = format!("broken {n}.mp3");
+            let track = after
+                .iter()
+                .find(|t| t.filename == filename)
+                .unwrap_or_else(|| panic!("{form}: no track after the write"));
+            assert_eq!(fields(track), fields(control), "{form}");
+            assert_eq!(
+                (
+                    track.key.as_ref().map(|k| k.camelot.as_str()),
+                    track.bpm.as_ref().map(|b| b.value)
+                ),
+                (Some("8A"), Some(123.0)),
+                "{form}"
+            );
+        }
+    }
+
     /// A dest root holding an untagged WAV and a FLAC with a key tag and BPM "0".
     fn library_with_key_only_flac() -> (tempfile::TempDir, PathBuf) {
         let (tmp, dest_dir) = library_with(&["Crate/01 - Untagged.wav"]);
