@@ -1704,6 +1704,16 @@ async fn manager_rejects_zip_slip_absolute_paths_and_escaping_symlinks() {
             matches!(err, YtDlpUpdateError::UnsafeArchiveEntry { .. }),
             "case {label} must return UnsafeArchiveEntry, got {err:?}"
         );
+        if label == "absolute_path" {
+            assert!(
+                matches!(
+                    &err,
+                    YtDlpUpdateError::UnsafeArchiveEntry { reason, .. }
+                        if reason == "entry path is absolute"
+                ),
+                "absolute_path must be rejected by the path check, got {err:?}"
+            );
+        }
         assert!(
             !paths.active_link().exists(),
             "case {label}: active link must not be created"
@@ -1727,6 +1737,43 @@ async fn manager_rejects_zip_slip_absolute_paths_and_escaping_symlinks() {
             "case {label}: nothing may escape yt-dlp/"
         );
     }
+}
+
+#[tokio::test]
+async fn manager_rejects_symlink_target_longer_than_4096_bytes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (paths, _db, settings, status_store) = new_test_env(tmp.path());
+    let source = Arc::new(FakeYtDlpReleaseSource::new());
+    let smoke = Arc::new(FakeYtDlpSmokeCheck::new());
+    let manager = YtDlpManager::with_smoke_check(
+        paths.clone(),
+        settings,
+        status_store,
+        source.clone(),
+        smoke.clone(),
+    );
+
+    let zip = build_synthetic_yt_dlp_zip(
+        "2026.12.06",
+        &[SyntheticZipEntry::Symlink {
+            name: "_internal/long_target".to_string(),
+            target: "a".repeat(4097),
+        }],
+    );
+    register_fake_release(&source, "2026.12.06", zip);
+
+    let err = manager.ensure_ready().await.unwrap_err();
+    match err {
+        YtDlpUpdateError::UnsafeArchiveEntry { entry, reason } => {
+            assert_eq!(entry, "_internal/long_target");
+            assert_eq!(reason, "symlink target exceeds maximum length");
+        }
+        other => panic!("expected UnsafeArchiveEntry, got {other:?}"),
+    }
+    assert!(!paths.active_link().exists());
+    assert!(list_dir_names(&paths.tmp_dir()).is_empty());
+    assert!(list_dir_names(&paths.versions_dir()).is_empty());
+    assert!(smoke.checked_paths().expect("smoke paths").is_empty());
 }
 
 #[tokio::test]
