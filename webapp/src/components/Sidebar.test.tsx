@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -31,5 +33,31 @@ describe("Sidebar collapse and expand", () => {
     await user.click(expand);
     expect(aside).toHaveClass("w-[252px]");
     expect(screen.getByRole("button", { name: "Collapse sidebar" }).parentElement).not.toHaveClass("flex-col");
+  });
+});
+
+describe("Sidebar logo", () => {
+  it("shows the Orbit app icon and names the logo button when collapsed", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Sidebar onOpenCommandPalette={() => {}} />
+      </MemoryRouter>
+    );
+    const expandedLogo = screen.getByRole("presentation");
+    expect(expandedLogo).toHaveAttribute("src", "/icon.svg");
+    expect(expandedLogo).toHaveAttribute("alt", "");
+    expect(expandedLogo).toHaveAttribute("draggable", "false");
+
+    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    const collapsedLogo = screen.getByRole("img", { name: "SoulSync" });
+    expect(collapsedLogo).toHaveAttribute("src", "/icon.svg");
+    expect(screen.getByRole("button", { name: "SoulSync" })).toContainElement(collapsedLogo);
+  });
+
+  it("serves the same art as docs/brand/icon.svg", () => {
+    const served = readFileSync(resolve(__dirname, "../../public/icon.svg"), "utf8");
+    const brand = readFileSync(resolve(__dirname, "../../../docs/brand/icon.svg"), "utf8");
+    expect(served, "webapp/public/icon.svg differs from docs/brand/icon.svg").toBe(brand);
   });
 });

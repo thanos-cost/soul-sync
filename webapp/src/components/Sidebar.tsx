@@ -66,9 +66,12 @@ export function Sidebar({ onOpenCommandPalette }: SidebarProps) {
           onClick={() => navigate("/listen")}
           className="flex min-w-0 items-center gap-2.5 text-left"
         >
-          <div className="flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-[#FF5500] to-[#C2410C] shadow-md shadow-[#FF5500]/20">
-            <Disc3 className={`h-4.5 w-4.5 text-white ${isPlaying ? "vinyl-spin" : ""}`} />
-          </div>
+          <img
+            src="/icon.svg"
+            alt={collapsed ? "SoulSync" : ""}
+            draggable={false}
+            className="-m-1 h-10 w-10 max-w-none flex-shrink-0"
+          />
           {!collapsed && (
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
