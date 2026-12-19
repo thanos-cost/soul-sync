@@ -486,7 +486,7 @@ describe("TrackList column sort", () => {
 });
 
 describe("TrackList row delete", () => {
-  let deleteTrack: ReturnType<typeof vi.fn>;
+  let deleteTrack: Mock<LibraryOrganizer["deleteTrack"]>;
   let playTrack: Mock<PlayerState["playTrack"]>;
   let forgetTrack: Mock<PlayerState["forgetTrack"]>;
 
