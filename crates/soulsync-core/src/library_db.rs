@@ -1981,6 +1981,39 @@ mod tests {
     }
 
     #[test]
+    fn a_file_whose_inode_and_size_exceed_32_bits_keeps_them_and_relinks_after_a_move() {
+        let reg = registration_db();
+        let walk = |path: &str| WalkedRoot {
+            path: "/m/SoulseekSync".to_string(),
+            excluded_dirs: Vec::new(),
+            files: vec![placed(
+                path,
+                5_000_000_000,
+                6_000_000_000,
+                1_766_000_000_123_456_789,
+            )],
+        };
+        let old_path = "/m/SoulseekSync/Warmup/a.flac";
+        let new_path = "/m/SoulseekSync/Peak/a.flac";
+
+        let file_id = reg.db.reconcile(&[walk(old_path)]).unwrap()[0][0];
+        let relinked = reg.db.reconcile(&[walk(new_path)]).unwrap()[0][0];
+
+        assert_eq!(relinked, file_id);
+        assert_eq!(
+            file_rows(&reg.app_db),
+            vec![(
+                file_id,
+                new_path.to_string(),
+                5_000_000_000,
+                6_000_000_000,
+                1_766_000_000_123_456_789,
+                false
+            )]
+        );
+    }
+
+    #[test]
     fn a_file_a_scan_already_gave_a_file_id_keeps_it_with_its_facts_refreshed() {
         let reg = registration_db();
         let path = "/m/SoulseekSync/Warmup/a.flac";

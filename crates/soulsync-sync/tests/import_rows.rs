@@ -813,11 +813,7 @@ fn songs_copy_every_column_with_paths_rewritten_and_null_counters_as_zero() {
 
     let row: Vec<(String, Value)> = case.read(|conn| {
         let mut stmt = conn.prepare("SELECT * FROM songs WHERE source_id = 'yt:full'")?;
-        let names: Vec<String> = stmt
-            .column_names()
-            .into_iter()
-            .map(str::to_string)
-            .collect();
+        let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
         stmt.query_row([], |r| {
             names
                 .iter()
