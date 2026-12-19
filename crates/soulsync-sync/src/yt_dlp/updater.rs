@@ -1162,7 +1162,12 @@ fn extract_zip_safely(zip_path: &Path, stage_dir: &Path) -> Result<(), YtDlpUpda
                 .map_err(|err| YtDlpUpdateError::ArchiveExtraction {
                     detail: err.to_string(),
                 })?;
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|err| YtDlpUpdateError::ArchiveExtraction {
+                detail: err.to_string(),
+            })?
+            .into_owned();
         let components = validate_archive_entry_path(&raw_name)?;
         if entry.enclosed_name().is_none() {
             return Err(YtDlpUpdateError::UnsafeArchiveEntry {
