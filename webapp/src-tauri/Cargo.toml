@@ -52,7 +52,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [dev-dependencies]
 lofty = "0.25.5"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 soulsync-core = { path = "../../crates/soulsync-core", features = ["test-support"] }
 soulsync-sync = { path = "../../crates/soulsync-sync", features = ["test-support"] }
 soulsync-test-support = { path = "../../crates/soulsync-test-support" }
