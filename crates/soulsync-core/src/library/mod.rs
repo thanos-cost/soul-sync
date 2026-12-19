@@ -3228,6 +3228,98 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_fill_empty_write_in_every_writer_format_reads_back_as_file_tags_and_keeps_the_other_fields(
+    ) {
+        use crate::fill_empty_writer::{prepare_fill_empty, PrepareOutcome};
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dest_dir = tmp.path().join("SoulseekSync");
+        let crate_dir = dest_dir.join("Crate");
+        fs::create_dir_all(&crate_dir).unwrap();
+        // Built by shared/fixtures/tags/make_fill_empty_writer_fixtures.py.
+        let tags = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shared/fixtures/tags");
+        let fixtures = [
+            "writer_empty.aiff",
+            "writer_empty.flac",
+            "writer_empty.m4a",
+            "writer_empty.wav",
+            "writer_empty_v23.mp3",
+        ];
+        for fixture in fixtures {
+            fs::copy(tags.join(fixture), crate_dir.join(fixture)).unwrap();
+        }
+        let state = test_state(
+            tmp.path().to_path_buf(),
+            tmp.path().join("library_cache.db"),
+        );
+        state
+            .set_library_root(dest_dir.to_string_lossy().into_owned())
+            .unwrap();
+        let dest_dir = dest_dir.canonicalize().unwrap();
+
+        // Every field the scan reads from a file, except the key, the BPM and the size and
+        // mtime the write changes.
+        let fields = |t: &Track| {
+            format!(
+                "{} | {} | {} | {} | {:?} | {} | {} | {} | {:?} | {:?} | {:?} | {} | {}",
+                t.filename,
+                t.title,
+                t.artist,
+                t.album,
+                t.track_number,
+                t.duration_secs,
+                t.format,
+                t.mime_type,
+                t.bitrate,
+                t.sample_rate,
+                t.bit_depth,
+                t.has_artwork,
+                t.lossless,
+            )
+        };
+        let before = state.list_tracks(Some("dest")).unwrap();
+        assert_eq!(before.len(), fixtures.len());
+        assert!(before.iter().all(|t| t.key.is_none() && t.bpm.is_none()));
+
+        let temp_dir = tmp.path().join(".soulsync-desktop-tmp");
+        for track in &before {
+            let path = dest_dir.join(&track.rel_path);
+            match prepare_fill_empty(&path, &temp_dir, Some(a_minor()), Some(123.4), None).unwrap()
+            {
+                PrepareOutcome::Ready(prepared) => prepared.commit_over(&path).unwrap(),
+                other => panic!(
+                    "{}: expected a prepared write, got {other:?}",
+                    track.filename
+                ),
+            }
+        }
+        state.rescan(None).unwrap();
+        let after = state.list_tracks(Some("dest")).unwrap();
+
+        assert_eq!(
+            after.iter().map(fields).collect::<Vec<_>>(),
+            before.iter().map(fields).collect::<Vec<_>>()
+        );
+        for track in &after {
+            assert_eq!(
+                (track.key.clone(), track.bpm.clone()),
+                (
+                    Some(TrackKey {
+                        camelot: "8A".to_string(),
+                        source: ValueSource::Tag
+                    }),
+                    Some(TrackBpm {
+                        value: 123.0,
+                        source: ValueSource::Tag
+                    })
+                ),
+                "{}",
+                track.filename
+            );
+        }
+    }
+
     /// A dest root holding an untagged WAV and a FLAC with a key tag and BPM "0".
     fn library_with_key_only_flac() -> (tempfile::TempDir, PathBuf) {
         let (tmp, dest_dir) = library_with(&["Crate/01 - Untagged.wav"]);
