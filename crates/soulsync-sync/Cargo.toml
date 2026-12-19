@@ -31,7 +31,7 @@ unicase = "2"
 unicode-normalization = "0.1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 # The crate's own integration tests and examples use the legacy fixture builder.
