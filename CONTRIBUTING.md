@@ -9,7 +9,7 @@ SoulSync targets macOS 13 or later on Apple silicon (`arm64`). To develop locall
 - Xcode Command Line Tools (`xcode-select --install`)
 - `cmake` (`brew install cmake`)
 - Rust (`stable`, with `rustfmt` and `clippy`)
-- Node.js 22.22.2 or later and `npm`
+- Node.js 22.22.2 or later in the 22 line, or 24.15 or later, and `npm`
 
 ## Local development
 
