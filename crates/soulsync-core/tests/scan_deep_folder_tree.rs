@@ -50,6 +50,30 @@ impl Drop for LoweredOpenFileLimit {
     }
 }
 
+/// Removes the folder tree deepest level first when dropped. `TempDir` cleanup holds one open
+/// folder per level and fails silently under a 256 open file limit at this depth.
+struct DeepTreeCleanup {
+    root: PathBuf,
+    deepest: PathBuf,
+}
+
+impl Drop for DeepTreeCleanup {
+    fn drop(&mut self) {
+        let mut folder = self.deepest.clone();
+        while folder.starts_with(&self.root) && folder != self.root {
+            if let Ok(entries) = fs::read_dir(&folder) {
+                for entry in entries.flatten() {
+                    if entry.path().is_file() {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+            let _ = fs::remove_dir(&folder);
+            folder.pop();
+        }
+    }
+}
+
 #[test]
 fn a_scan_under_a_256_open_file_limit_finds_every_track_in_a_300_level_folder_tree() {
     let wav =
@@ -68,6 +92,10 @@ fn a_scan_under_a_256_open_file_limit_finds_every_track_in_a_300_level_folder_tr
         }
     }
     assert_eq!(expected.len(), 12);
+    let _cleanup = DeepTreeCleanup {
+        root: dest_dir.clone(),
+        deepest: dest_dir.join(&folder),
+    };
 
     let data_dir = tmp.path().join("data");
     fs::create_dir_all(&data_dir).unwrap();
