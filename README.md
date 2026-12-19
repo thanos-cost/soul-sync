@@ -9,13 +9,15 @@
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 ![Platform: macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple_Silicon-black?logo=apple)
 
-SoulSync is a macOS desktop app that keeps a music folder in step with your playlists. It reads your YouTube playlists, Spotify playlists, Discogs collection and text file lists, finds each track on the Soulseek network, downloads the best quality on offer, and delivers it into your music folder. The same app plays and organizes that folder.
+**Sync your playlists from Soulseek. Play, tag and sort your library by key and BPM.**
+
+SoulSync is a macOS desktop app that keeps a music folder in sync with your playlists. It reads your YouTube playlists, Spotify playlists, Discogs collection and text file lists, finds each track on the Soulseek network, downloads the best quality on offer, and delivers it into your music folder. The same app plays that folder, detects each track's key and BPM, tags tracks with your own labels, and moves files between folders on disk.
 
 Everything runs inside the app. The built-in engine does the syncing, and the app starts its own copy of slskd, the Soulseek client, as a child process. You need no Python and no terminal to run it.
 
 SoulSync runs on macOS 13 or later, on Apple silicon. Download the latest `.dmg` from [GitHub Releases](https://github.com/thanos-cost/soul-sync/releases/latest), or build it from source with the steps in [Build the .dmg](#build-the-dmg).
 
-![Sources](docs/screenshots/dashboard-sources.png)
+![The library: a playlist with tags, key and BPM, the player and the folder pane](docs/screenshots/library.png)
 
 ## What it does
 
@@ -26,7 +28,10 @@ SoulSync runs on macOS 13 or later, on Apple silicon. Download the latest `.dmg`
 - Runs once a day at a time you choose. After a sleep or a launch it makes up a missed run once slskd is logged in.
 - Retries a song that no peer offered after a 7-day cooldown.
 - Splits messy YouTube titles into artist and title with Claude Haiku when you give it an Anthropic API key, and with fixed rules when you do not.
-- Plays the folder with waveforms, a queue, and custom tags, and detects the key and BPM of each file.
+- Plays the folder with waveforms and a queue.
+- Detects the key and BPM of each file, shows the key on the Camelot wheel, and writes both into empty tag fields.
+- Tags tracks with your own coloured custom tags, and filters a playlist or the whole library by them.
+- Moves tracks between folders from the Finder pane, and the files move on disk.
 - Keeps running in the menu bar after you close the window, so the daily run still happens.
 
 ## What you need
@@ -101,6 +106,8 @@ Onboarding does steps 1 to 3 for you. To set up by hand, or to change a choice l
 The app keeps your credentials in `secrets.json` in its data folder, with mode 0600. It never writes them to a log.
 
 ## Add sources
+
+![Sources](docs/screenshots/dashboard-sources.png)
 
 Open **Sources** and choose **Add Source**.
 
