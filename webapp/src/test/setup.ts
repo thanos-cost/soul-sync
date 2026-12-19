@@ -1,18 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { vi } from "vitest";
 
-// jsdom does not implement PointerEvent; inherit from MouseEvent so clientX/button work in tests
-if (typeof globalThis.PointerEvent === "undefined" && typeof MouseEvent !== "undefined") {
-  class PointerEventPolyfill extends MouseEvent {
-    readonly pointerId: number;
-    constructor(type: string, params: PointerEventInit = {}) {
-      super(type, params);
-      this.pointerId = params.pointerId ?? 1;
-    }
-  }
-  globalThis.PointerEvent = PointerEventPolyfill as unknown as typeof PointerEvent;
-}
-
 // Provide a clean 2D canvas context stub for jsdom so canvas drawing works without stderr noise
 if (typeof HTMLCanvasElement !== "undefined") {
   Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
