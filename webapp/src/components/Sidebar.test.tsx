@@ -39,19 +39,20 @@ describe("Sidebar collapse and expand", () => {
 describe("Sidebar logo", () => {
   it("shows the Orbit app icon and names the logo button when collapsed", async () => {
     const user = userEvent.setup();
-    const { container } = render(
+    render(
       <MemoryRouter>
         <Sidebar onOpenCommandPalette={() => {}} />
       </MemoryRouter>
     );
-    const logo = container.querySelector("aside img");
-    expect(logo).toHaveAttribute("src", "/icon.svg");
-    expect(logo).toHaveAttribute("draggable", "false");
+    const expandedLogo = screen.getByRole("presentation");
+    expect(expandedLogo).toHaveAttribute("src", "/icon.svg");
+    expect(expandedLogo).toHaveAttribute("alt", "");
+    expect(expandedLogo).toHaveAttribute("draggable", "false");
 
     await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
-    expect(screen.getByRole("button", { name: "SoulSync" })).toContainElement(
-      container.querySelector("aside img") as HTMLElement
-    );
+    const collapsedLogo = screen.getByRole("img", { name: "SoulSync" });
+    expect(collapsedLogo).toHaveAttribute("src", "/icon.svg");
+    expect(screen.getByRole("button", { name: "SoulSync" })).toContainElement(collapsedLogo);
   });
 
   it("serves the same art as docs/brand/icon.svg", () => {
