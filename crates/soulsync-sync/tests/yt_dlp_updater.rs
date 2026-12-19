@@ -1704,6 +1704,16 @@ async fn manager_rejects_zip_slip_absolute_paths_and_escaping_symlinks() {
             matches!(err, YtDlpUpdateError::UnsafeArchiveEntry { .. }),
             "case {label} must return UnsafeArchiveEntry, got {err:?}"
         );
+        if label == "absolute_path" {
+            assert!(
+                matches!(
+                    &err,
+                    YtDlpUpdateError::UnsafeArchiveEntry { reason, .. }
+                        if reason == "entry path is absolute"
+                ),
+                "absolute_path must be rejected by the path check, got {err:?}"
+            );
+        }
         assert!(
             !paths.active_link().exists(),
             "case {label}: active link must not be created"
