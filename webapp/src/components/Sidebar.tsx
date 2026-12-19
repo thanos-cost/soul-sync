@@ -66,7 +66,12 @@ export function Sidebar({ onOpenCommandPalette }: SidebarProps) {
           onClick={() => navigate("/listen")}
           className="flex min-w-0 items-center gap-2.5 text-left"
         >
-          <img src="/icon.svg" alt="" className="h-8 w-8 flex-shrink-0" />
+          <img
+            src="/icon.svg"
+            alt={collapsed ? "SoulSync" : ""}
+            draggable={false}
+            className="-m-1 h-10 w-10 flex-shrink-0"
+          />
           {!collapsed && (
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">

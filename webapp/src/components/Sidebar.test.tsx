@@ -37,7 +37,8 @@ describe("Sidebar collapse and expand", () => {
 });
 
 describe("Sidebar logo", () => {
-  it("shows the Orbit app icon, the same art as docs/brand/icon.svg", () => {
+  it("shows the Orbit app icon and names the logo button when collapsed", async () => {
+    const user = userEvent.setup();
     const { container } = render(
       <MemoryRouter>
         <Sidebar onOpenCommandPalette={() => {}} />
@@ -45,9 +46,17 @@ describe("Sidebar logo", () => {
     );
     const logo = container.querySelector("aside img");
     expect(logo).toHaveAttribute("src", "/icon.svg");
+    expect(logo).toHaveAttribute("draggable", "false");
 
-    const served = readFileSync(resolve(__dirname, "../../public/icon.svg"));
-    const brand = readFileSync(resolve(__dirname, "../../../docs/brand/icon.svg"));
-    expect(served.equals(brand)).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(screen.getByRole("button", { name: "SoulSync" })).toContainElement(
+      container.querySelector("aside img") as HTMLElement
+    );
+  });
+
+  it("serves the same art as docs/brand/icon.svg", () => {
+    const served = readFileSync(resolve(__dirname, "../../public/icon.svg"), "utf8");
+    const brand = readFileSync(resolve(__dirname, "../../../docs/brand/icon.svg"), "utf8");
+    expect(served, "webapp/public/icon.svg differs from docs/brand/icon.svg").toBe(brand);
   });
 });
