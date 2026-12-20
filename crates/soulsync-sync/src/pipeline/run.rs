@@ -59,7 +59,7 @@ pub(super) struct RunSummary {
     pub song_failures: u64,
     /// Enabled sources that returned no songs and hold no memberships.
     pub zero_song_sources: Vec<String>,
-    /// Tracks and albums whose search finished (match or not).
+    /// Tracks and albums not found, deferred at the queue cap, or queued.
     pub searched: u64,
     /// Set when delivery was skipped because the dest root is unusable.
     pub dest_warning: Option<&'static str>,

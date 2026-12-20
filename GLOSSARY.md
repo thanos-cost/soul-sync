@@ -299,7 +299,7 @@ _Avoid_: job, sync job
 
 **Song failure**:
 One song in a pipeline run whose search, browse or enqueue slskd refused, without stopping its search loop. It gives the run a warning headline that counts the failures, where any other run error gives the error headline.
-_Avoid_: song error, failed song
+_Avoid_: failed song
 
 **Catch-up run**:
 The one pipeline run that stands in for the scheduled times missed while the Mac slept, the engine was paused or the app was closed. It starts after the wake, resume or launch, once slskd has reported logged in on two checks a few seconds apart.
