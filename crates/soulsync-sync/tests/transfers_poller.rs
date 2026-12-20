@@ -1728,6 +1728,31 @@ async fn a_retry_slskd_lists_as_failed_in_its_enqueue_answer_is_used() {
 }
 
 #[tokio::test]
+async fn a_skipped_retry_whose_download_list_cannot_be_read_stays_due() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.enqueue(PEER, remote.as_str(), SIZE).await;
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    h.slskd.refuse_next_call(
+        SlskdCall::GetDownloads,
+        SlskdError::unavailable(UnavailableReason::TimedOut, "timed out"),
+    );
+    h.clock.advance_to_next_deadline();
+    cycle.await.expect("task").expect("poll cycle");
+
+    let waiting = &album_file_rows(&h, &sid)[1];
+    assert_eq!(waiting.status, AlbumFileStatus::Failed);
+    assert_eq!(waiting.retry_count, 0);
+    assert!(waiting.retry().is_some());
+}
+
+#[tokio::test]
 async fn a_retry_slskd_skips_because_the_file_is_already_in_progress_is_recorded() {
     let h = Harness::new();
     let (sid, remote) = album_with_a_retry_due(&h).await;
@@ -2181,6 +2206,7 @@ async fn a_scheduled_and_an_enqueued_album_file_retry_each_write_one_info_line()
             "file=02 - Creep.flac",
             "retry=1",
             "of=3",
+            "joined=false",
         ],
     );
     assert!(lines_with(&lines, "album file retry scheduled").is_empty());

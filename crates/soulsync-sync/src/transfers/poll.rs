@@ -1586,6 +1586,7 @@ impl Cycle<'_> {
         match self.deps.lifecycle.retry_album_file(file.id) {
             Ok(retry) => {
                 self.songs_changed = true;
+                let joined = enqueued.is_empty();
                 for row in enqueued {
                     self.claimed.insert(row.id.clone());
                     self.index
@@ -1597,6 +1598,7 @@ impl Cycle<'_> {
                     file = %file_name,
                     retry,
                     of = pacing::ALBUM_FILE_RETRIES,
+                    joined,
                     "album file retry enqueued"
                 );
                 Ok(AlbumFileRetried::Enqueued)
