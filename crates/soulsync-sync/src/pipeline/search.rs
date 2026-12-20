@@ -377,6 +377,14 @@ impl<'a> Searcher<'a> {
                         );
                         self.deps.lifecycle.mark_not_found(&album.source_id)
                     } else {
+                        tracing::info!(
+                            target: LOG_TARGET,
+                            run_id = self.run_id,
+                            song_id = %album.source_id,
+                            attempts,
+                            limit = pacing.album_max_attempts,
+                            "album not found, below the attempt limit"
+                        );
                         self.deps.lifecycle.defer_search_to_new(&album.source_id)
                     };
                     if let Err(err) = marked {

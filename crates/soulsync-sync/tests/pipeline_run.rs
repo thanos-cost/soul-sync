@@ -1133,22 +1133,47 @@ async fn an_album_is_not_found_after_its_tenth_attempt_and_earlier_attempts_go_b
         &["Autechre - Amber", "Seefeel - Quique"],
     )
     .await;
-    let amber = h.song_titled("Amber");
-    for _ in 0..9 {
-        h.lifecycle.begin_search(&amber.source_id).expect("begin");
-        h.lifecycle
-            .defer_search_to_new(&amber.source_id)
-            .expect("defer");
+    let amber_id = format!("song_id={} ", h.song_titled("Amber").source_id);
+    let amber_lines = |lines: &[String], needle: &str| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.contains(needle) && line.contains(&amber_id))
+            .cloned()
+            .collect()
+    };
+
+    for attempt in 1..=9 {
+        let (_, lines) = h.run().await;
+
+        let below = amber_lines(&lines, "album not found, below the attempt limit");
+        assert_eq!(below.len(), 1, "attempt {attempt}: {lines:#?}");
+        assert!(below[0].starts_with("INFO "), "{}", below[0]);
+        assert!(
+            below[0].contains(&format!("attempts={attempt}")),
+            "{}",
+            below[0]
+        );
+        assert!(below[0].contains("limit=10"), "{}", below[0]);
+        assert!(below[0].contains("run_id="), "{}", below[0]);
+        assert!(amber_lines(&lines, "album not found after the attempt limit").is_empty());
+        let amber = h.song_titled("Amber");
+        assert_eq!(amber.status, SongStatus::New);
+        assert_eq!(amber.search_attempts, attempt);
     }
 
-    let (outcome, _) = h.run().await;
+    let (outcome, lines) = h.run().await;
 
     let amber = h.song_titled("Amber");
     assert_eq!(amber.status, SongStatus::NotFound);
     assert_eq!(amber.search_attempts, 10);
+    let at_limit = amber_lines(&lines, "album not found after the attempt limit");
+    assert_eq!(at_limit.len(), 1, "{lines:#?}");
+    assert!(at_limit[0].starts_with("WARN "), "{}", at_limit[0]);
+    assert!(at_limit[0].contains("attempts=10"), "{}", at_limit[0]);
+    assert!(amber_lines(&lines, "below the attempt limit").is_empty());
     let quique = h.song_titled("Quique");
-    assert_eq!(quique.status, SongStatus::New);
-    assert_eq!(quique.search_attempts, 1);
+    assert_eq!(quique.status, SongStatus::NotFound);
+    assert_eq!(quique.search_attempts, 10);
     assert_eq!(outcome.counts.downloads_queued, 0);
     assert_eq!(outcome.headline, "Searched 2 songs, none found on Soulseek");
 }
