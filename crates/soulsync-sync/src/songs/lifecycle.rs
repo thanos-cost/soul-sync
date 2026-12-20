@@ -592,9 +592,9 @@ impl SongLifecycle {
     /// its failure time and sets its queue time to now, so a finished file at the transfer's
     /// location is checked against the new transfer. Returns the new retry count.
     ///
-    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], and a
-    /// file that used every retry with [`SongError::AlbumFileRetriesUsedUp`]. Either refusal
-    /// changes nothing.
+    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], a file
+    /// that used every retry with [`SongError::AlbumFileRetriesUsedUp`], and a file whose album is
+    /// no longer `downloading` with [`SongError::WrongSongStatus`]. Each refusal changes nothing.
     pub fn retry_album_file(&self, album_file_id: AlbumFileId) -> Result<u32, SongError> {
         self.store
             .transition_retry_album_file(album_file_id, &self.now())
@@ -604,9 +604,9 @@ impl SongLifecycle {
     /// 1 and its failure time becomes now, so the wait before the next retry starts again.
     /// Returns the new retry count.
     ///
-    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], and a
-    /// file that used every retry with [`SongError::AlbumFileRetriesUsedUp`]. Either refusal
-    /// changes nothing.
+    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], a file
+    /// that used every retry with [`SongError::AlbumFileRetriesUsedUp`], and a file whose album is
+    /// no longer `downloading` with [`SongError::WrongSongStatus`]. Each refusal changes nothing.
     pub fn refuse_album_file_retry(&self, album_file_id: AlbumFileId) -> Result<u32, SongError> {
         self.store
             .transition_refuse_album_file_retry(album_file_id, &self.now())

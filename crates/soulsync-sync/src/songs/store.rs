@@ -1179,6 +1179,13 @@ fn check_album_file_retry_tx(
     if file.retry() == Some(AlbumFileRetry::UsedUp) {
         return Err(SongError::AlbumFileRetriesUsedUp(album_file_id));
     }
+    let album_status = read_song_status_tx(tx, &file.source_id)?;
+    check_song_precondition(
+        &file.source_id,
+        album_status,
+        &[SongStatus::Downloading],
+        "album file retry",
+    )?;
     Ok(file.retry_count)
 }
 
@@ -2242,16 +2249,18 @@ impl SongStore {
     /// Which sources hold `song_id`: an enabled one, only disabled ones, or none that is not
     /// deleted.
     pub(crate) fn source_hold(&self, song_id: &SongId) -> Result<SourceHold, SongError> {
-        if !self.get_active_memberships(song_id)?.is_empty() {
-            return Ok(SourceHold::Active);
-        }
         self.db.read(|conn| {
-            let held: bool = conn.query_row(
-                &format!("SELECT {UNDELETED_SOURCE_EXISTS_SQL} FROM songs WHERE source_id = ?1"),
+            let (active, held): (bool, bool) = conn.query_row(
+                &format!(
+                    "SELECT {ACTIVE_SOURCE_EXISTS_SQL}, {UNDELETED_SOURCE_EXISTS_SQL}
+                     FROM songs WHERE source_id = ?1"
+                ),
                 [song_id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            Ok(if held {
+            Ok(if active {
+                SourceHold::Active
+            } else if held {
                 SourceHold::Disabled
             } else {
                 SourceHold::Deleted
@@ -2552,7 +2561,11 @@ impl SongStore {
                 "SELECT {ALBUM_FILE_SELECT_COLUMNS}
                  FROM album_files
                  WHERE source_id = ?1 AND status = 'failed'
-                 ORDER BY id ASC"
+                   AND EXISTS (
+                       SELECT 1 FROM songs
+                       WHERE songs.source_id = album_files.source_id
+                         AND {ACTIVE_SOURCE_EXISTS_SQL}
+                   )"
             ))?;
             for raw in raw_rows.iter_mut().filter(|raw| {
                 raw.search_mode == SearchMode::Album.as_str()

@@ -15,7 +15,7 @@ use crate::pacing;
 use crate::search_strategy::{get_basename, SelectedCandidate};
 use crate::slskd::{
     enqueue_track_file, is_terminal_state, DownloadTransfer, EnqueueFileRequest, PeerUsername,
-    RemotePath, SlskdError, TransferId,
+    RemotePath, SlskdError, TransferId, UnavailableReason,
 };
 use crate::songs::{
     AlbumFileId, AlbumFileRecord, AlbumFileRetry, AlbumFileStatus, QueueTrackSelection, SearchMode,
@@ -250,6 +250,16 @@ enum AlbumFileRetried {
     Refused,
     NotUsed,
     NotRecorded,
+}
+
+fn is_peer_refusal(err: &SlskdError) -> bool {
+    matches!(
+        err,
+        SlskdError::Unavailable {
+            reason: UnavailableReason::HttpStatus(_),
+            ..
+        } | SlskdError::PeerNotFound { .. }
+    )
 }
 
 /// What one track song needs this cycle.
@@ -1516,7 +1526,7 @@ impl Cycle<'_> {
                     );
                     Ok(AlbumFileRetried::Enqueued)
                 }
-                Err(SongError::AlbumFileNotFound(_)) => {
+                Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
                     for row in &enqueued {
                         self.claimed.insert(row.id.clone());
                         self.cancel_transfer(row).await;
@@ -1524,13 +1534,22 @@ impl Cycle<'_> {
                     tracing::debug!(
                         song_id = %album.source_id,
                         file = %file_name,
-                        "album file retry cancelled: the album no longer has the file"
+                        "album file retry cancelled: the album no longer downloads the file"
                     );
                     Ok(AlbumFileRetried::NotRecorded)
                 }
                 Err(err) => Err(err.into()),
             },
             Err(cause) => {
+                if !is_peer_refusal(&cause) {
+                    tracing::debug!(
+                        song_id = %album.source_id,
+                        file = %file_name,
+                        cause = %cause,
+                        "album file retry not enqueued: the request did not reach the peer"
+                    );
+                    return Ok(AlbumFileRetried::NotUsed);
+                }
                 // slskd answers HTTP 500 both for a lost login and for a peer it cannot reach,
                 // so one more server state read tells them apart.
                 let logged_in = match self.deps.slskd.server_state().await {
@@ -1551,7 +1570,7 @@ impl Cycle<'_> {
                 }
                 let retry = match self.deps.lifecycle.refuse_album_file_retry(file.id) {
                     Ok(retry) => retry,
-                    Err(SongError::AlbumFileNotFound(_)) => {
+                    Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
                         return Ok(AlbumFileRetried::NotRecorded)
                     }
                     Err(err) => return Err(err.into()),

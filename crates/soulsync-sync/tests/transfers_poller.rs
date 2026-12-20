@@ -27,8 +27,8 @@ use soulsync_sync::slskd::{
 };
 use soulsync_sync::songs::{
     AlbumFileRecord, AlbumFileRetry, AlbumFileStatus, NewAlbumFile, NewSong, QueueTrackSelection,
-    SearchMode, SongId, SongLifecycle, SongRecord, SongStatus, SongStore, SourcePk, SourceType,
-    TrackDeliveryCommit, TrackDeliveryKind, TrackPlacement,
+    SearchMode, SongId, SongLifecycle, SongRecord, SongStatus, SongStatusNote, SongStore, SourcePk,
+    SourceSongsQuery, SourceType, TrackDeliveryCommit, TrackDeliveryKind, TrackPlacement,
 };
 use soulsync_sync::{
     sync_migrations, CancelToken, Clock, DownloadCategory, DownloadsDeps, DownloadsService,
@@ -1617,6 +1617,37 @@ async fn a_retry_slskd_refuses_while_logged_in_is_used() {
 }
 
 #[tokio::test]
+async fn a_retry_enqueue_error_that_does_not_come_from_the_peer_is_not_used() {
+    let errors = [
+        SlskdError::rate_limited(Some(Duration::from_secs(1)), "Too Many Requests"),
+        SlskdError::unavailable(UnavailableReason::TimedOut, "timed out"),
+        SlskdError::Rejected {
+            status: Some(400),
+            detail: "bad request".to_string(),
+        },
+    ];
+    for error in errors {
+        let h = Harness::new();
+        let (sid, remote) = album_with_a_retry_due(&h).await;
+        let failed_at = album_file_rows(&h, &sid)[1].date_failed.clone();
+        h.slskd.refuse_next_call(SlskdCall::Enqueue, error.clone());
+
+        h.poll_ok().await;
+
+        let waiting = &album_file_rows(&h, &sid)[1];
+        assert_eq!(waiting.status, AlbumFileStatus::Failed, "{error}");
+        assert_eq!(waiting.retry_count, 0, "the retry is not used: {error}");
+        assert_eq!(waiting.date_failed, failed_at, "{error}");
+
+        h.poll_ok().await;
+        let retried = &album_file_rows(&h, &sid)[1];
+        assert_eq!(retried.status, AlbumFileStatus::Queued, "{error}");
+        assert_eq!(retried.retry_count, 1, "the file stayed due: {error}");
+        current_transfer(&h, &remote);
+    }
+}
+
+#[tokio::test]
 async fn a_retry_refused_because_slskd_lost_its_login_is_not_used() {
     let h = Harness::new();
     let (sid, _) = album_with_a_retry_due(&h).await;
@@ -1729,6 +1760,32 @@ async fn a_retry_enqueued_for_an_album_that_lost_its_files_meanwhile_is_cancelle
 
     assert_eq!(h.song(&sid).status, SongStatus::New);
     assert!(album_file_rows(&h, &sid).is_empty());
+    assert!(
+        h.slskd
+            .active_transfers()
+            .expect("active")
+            .iter()
+            .all(|row| row.filename != remote),
+        "the retry's new transfer is cancelled"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_enqueued_for_an_album_removed_meanwhile_is_cancelled() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    h.page.delete_download(&sid).await.expect("remove");
+    h.clock.advance_to_next_deadline();
+    cycle.await.expect("task").expect("poll cycle");
+
+    assert_eq!(h.song(&sid).status, SongStatus::Removed);
     assert!(
         h.slskd
             .active_transfers()
@@ -2009,6 +2066,42 @@ async fn an_album_with_no_active_source_gets_no_album_file_retry() {
         assert!(album_file_rows(&h, &sid)
             .iter()
             .all(|file| file.retry_count == 0));
+    }
+}
+
+fn status_note_on_default_source(h: &Harness, sid: &SongId) -> Option<SongStatusNote> {
+    h.store()
+        .get_source_songs(h.default_source(), &SourceSongsQuery::default())
+        .expect("source songs")
+        .songs
+        .into_iter()
+        .find(|row| &row.song_id == sid)
+        .expect("album row")
+        .status_note
+}
+
+#[tokio::test]
+async fn an_album_with_no_active_source_shows_no_album_file_retry_note() {
+    for (enabled, deleted_at) in [(false, None), (true, Some("2026-12-07T12:30:00Z"))] {
+        let h = Harness::new();
+        let (sid, _) = album_with_a_retry_due(&h).await;
+        assert!(
+            matches!(
+                status_note_on_default_source(&h, &sid),
+                Some(SongStatusNote::AlbumFileRetry { .. })
+            ),
+            "an album with an active source shows the note"
+        );
+        set_default_source(&h, enabled, deleted_at);
+
+        h.poll_ok().await;
+        poll_an_hour_later(&h).await;
+
+        let note = status_note_on_default_source(&h, &sid);
+        assert!(
+            !matches!(note, Some(SongStatusNote::AlbumFileRetry { .. })),
+            "enabled {enabled}, deleted {deleted_at:?}: {note:?}"
+        );
     }
 }
 
