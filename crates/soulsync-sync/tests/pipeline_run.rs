@@ -1106,7 +1106,6 @@ async fn one_refused_search_restores_that_song_and_resets_the_breaker() {
     assert_eq!(h.song_titled(BURIAL.1).status, SongStatus::Queued);
     assert_eq!(outcome.counts.downloads_queued, 1);
     assert_eq!(run_errors(&lines, "track-search").len(), 2, "{lines:#?}");
-    // Two per-song failures without a breaker trip: the run worked, so the headline is a warning.
     assert_eq!(
         outcome.headline,
         "Queued 1 new download. 2 songs failed, check logs"
@@ -1157,14 +1156,30 @@ async fn a_run_whose_only_event_is_a_song_failure_names_the_failure_and_not_all_
 }
 
 #[tokio::test]
-async fn a_transfer_poll_error_keeps_the_error_headline_beside_a_song_failure() {
-    // An album run: the album loop counts no queue slots, so the run's poll stage makes the one
-    // `GetDownloads` call.
+async fn a_song_failure_follows_a_none_found_headline_with_one_song_in_each_count() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC), &line(APHEX)])
+        .await;
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(
+        outcome.headline,
+        "Searched 1 song, none found on Soulseek. 1 song failed, check logs"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn an_album_run_with_a_transfer_poll_error_keeps_the_error_headline_beside_a_song_failure() {
     let h = albums_harness(1).await;
     h.slskd
         .refuse_next_call(SlskdCall::StartSearch, unavailable());
     h.slskd
-        .refuse_next_call(SlskdCall::GetDownloads, unavailable());
+        .refuse_every_call(SlskdCall::GetDownloads, Some(unavailable()));
 
     let (outcome, lines) = h.run().await;
 

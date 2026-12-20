@@ -55,9 +55,7 @@ pub(super) async fn run_once(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunSummary {
     pub counts: EngineRunCounts,
-    /// `true` once a `pipeline run error` line other than a song failure was written.
     pub errors: bool,
-    /// Songs whose search, browse or enqueue slskd refused, without counting a breaker trip.
     pub song_failures: u64,
     /// Enabled sources that returned no songs and hold no memberships.
     pub zero_song_sources: Vec<String>,
@@ -365,8 +363,6 @@ const DEST_NOT_CONFIGURED_HEADLINE: &str =
 
 /// The run's headline and level, in the legacy setup's order of precedence
 /// (`automator/main.py` `run_pipeline`). The legacy setup's `success` level is `info` here.
-/// Song failures do not make a run an error. They follow any other headline at warning, and
-/// stand alone where the run would otherwise be all clear.
 pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
     if summary.errors {
         return (
@@ -387,7 +383,6 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
     }
 }
 
-/// The headline for what the run did, or `None` when it did nothing worth a headline.
 fn outcome_headline(summary: &RunSummary) -> Option<(String, HeadlineLevel)> {
     let queued = summary.counts.downloads_queued;
     let new_songs = summary.counts.new_songs;
@@ -410,8 +405,9 @@ fn outcome_headline(summary: &RunSummary) -> Option<(String, HeadlineLevel)> {
     if summary.searched > 0 && queued == 0 {
         return Some((
             format!(
-                "Searched {} songs, none found on Soulseek",
-                summary.searched
+                "Searched {} song{}, none found on Soulseek",
+                summary.searched,
+                plural(summary.searched)
             ),
             HeadlineLevel::Warning,
         ));
