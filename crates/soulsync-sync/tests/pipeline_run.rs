@@ -3970,6 +3970,8 @@ async fn album_reset_after_a_partial_download(
 
 /// M1: the album's finished files stay for 6 days 23 hours after the reset and go at 7 days,
 /// with their emptied folder. The partial file of the running transfer has no binding and stays.
+/// The album stall limit and a file that fails after its third album file retry reach this
+/// reset. A first file failure no longer does: the album waits for an album file retry.
 async fn an_album_reset_after_a_partial_download_loses_its_finished_files_seven_days_after_the_reset(
 ) {
     let (h, finished, partial, reset_at) = album_reset_after_a_partial_download(3).await;
@@ -4276,6 +4278,130 @@ async fn a_symlink_at_a_released_path_is_never_followed() {
     );
 }
 
+/// An album of `tracks` files from `PEER`: every file but the last finished, the last failed by
+/// the peer. One run records the finished files and the failure, so the last file waits for its
+/// first album file retry. Returns the finished files, the waiting file's remote path, the time
+/// of the failure, and that run's outcome and lines.
+async fn album_with_a_file_waiting_for_a_retry(
+    tracks: usize,
+) -> (
+    Harness,
+    Vec<PathBuf>,
+    String,
+    DateTime<Utc>,
+    PipelineRunOutcome,
+    Vec<String>,
+) {
+    let h = Harness::new();
+    h.text_source("Albums", SearchMode::Album, &["Autechre - Amber"])
+        .await;
+    offer_album(&h, PEER, "Autechre", "Amber", tracks);
+    h.run().await;
+    let mut transfers = h.slskd.active_transfers().expect("transfers");
+    transfers.sort_by(|a, b| a.filename.as_str().cmp(b.filename.as_str()));
+    let (failing, done) = transfers.split_last().expect("album transfers");
+    let mut finished = Vec::new();
+    for transfer in done {
+        h.slskd
+            .drive_transfer(
+                &transfer.id,
+                TransferStep::State(TransferState::Completed(TransferEnd::Succeeded)),
+            )
+            .expect("finish");
+        finished.push(h.stage(transfer.filename.as_str(), transfer.size));
+    }
+    h.slskd
+        .drive_transfer(
+            &failing.id,
+            TransferStep::Fail {
+                end: TransferEnd::Aborted,
+                exception: "Transfer aborted: size".to_string(),
+            },
+        )
+        .expect("fail");
+    a_poll_interval_later(&h);
+    let (outcome, lines) = h.run().await;
+    let failed_at = h.clock.now_utc();
+    let album = h.song_titled("Amber");
+    assert_eq!(album.status, SongStatus::Downloading);
+    let statuses: Vec<AlbumFileStatus> = h
+        .store
+        .get_album_files(&album.source_id)
+        .expect("album files")
+        .iter()
+        .map(|file| file.status)
+        .collect();
+    let mut expected = vec![AlbumFileStatus::Downloaded; done.len()];
+    expected.push(AlbumFileStatus::Failed);
+    assert_eq!(statuses, expected, "the last file waits for its retry");
+    finished.sort();
+    (
+        h,
+        finished,
+        failing.filename.as_str().to_string(),
+        failed_at,
+        outcome,
+        lines,
+    )
+}
+
+/// The finished files of an album whose last file waits for an album file retry stay staged
+/// and bound: a run 8 days after the failure deletes none of them.
+async fn an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_bound() {
+    let (h, finished, _, failed_at, _, _) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    let lines = run_at(&h, failed_at + TimeDelta::days(8)).await;
+
+    assert_eq!(staging_files(&h).0, finished, "kept after 8 days");
+    assert!(
+        lines_with(&lines, "abandoned staged file deleted").is_empty(),
+        "{lines:#?}"
+    );
+    assert_eq!(h.song_titled("Amber").status, SongStatus::Downloading);
+}
+
+#[tokio::test]
+async fn an_album_file_waiting_for_a_retry_is_not_a_run_error() {
+    let (_, _, _, _, outcome, lines) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    assert_ne!(outcome.level, HeadlineLevel::Error, "{}", outcome.headline);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.contains("pipeline run error")),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn an_album_with_a_failed_file_is_delivered_whole_after_the_retry() {
+    let (h, finished, waiting, failed_at, _, _) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    run_at(&h, failed_at + TimeDelta::hours(1)).await;
+    let retried = h.slskd.active_transfers().expect("active transfers");
+    assert_eq!(retried.len(), 1, "only the waiting file is enqueued again");
+    assert_eq!(retried[0].username.as_str(), PEER);
+    assert_eq!(retried[0].filename.as_str(), waiting);
+    h.finish_transfers();
+    a_poll_interval_later(&h);
+    let (outcome, _) = h.run().await;
+
+    assert_eq!(outcome.counts.delivered, 1);
+    assert_eq!(h.song_titled("Amber").status, SongStatus::Delivered);
+    let album_dir = h.dest.join("Albums").join("Autechre - Amber");
+    for n in 1..=3 {
+        let delivered = album_dir.join(format!("{n:02} - Track {n}.flac"));
+        assert!(
+            delivered.exists(),
+            "{delivered:?} in {:?}",
+            list_tree(&h.dest)
+        );
+    }
+    for file in &finished {
+        assert!(!file.exists(), "delivery took {file:?} from staging");
+    }
+}
+
 const ABANDONED_ROWS: &[(&str, SharedRuleRow)] = &[
     ("Remove of a finished track", || {
         Box::pin(a_removed_finished_track_loses_its_staged_file_seven_days_after_the_remove())
@@ -4312,6 +4438,9 @@ const ABANDONED_ROWS: &[(&str, SharedRuleRow)] = &[
     }),
     ("a symlink at a released path", || {
         Box::pin(a_symlink_at_a_released_path_is_never_followed())
+    }),
+    ("an album file waiting for a retry", || {
+        Box::pin(an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_bound())
     }),
 ];
 
