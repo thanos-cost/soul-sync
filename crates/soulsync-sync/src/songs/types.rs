@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU64;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use soulsync_core::app_db::AppDbError;
 use soulsync_core::library_db::{LibraryDbError, SeenFile};
@@ -494,6 +495,24 @@ pub struct AlbumFileRecord {
     pub date_queued: String,
     pub date_downloaded: Option<String>,
     pub local_path: Option<String>,
+    /// Album file retries this file has used, from 0 to [`crate::pacing::ALBUM_FILE_RETRIES`].
+    pub retry_count: u32,
+    /// Time of the file's last failure, `None` unless the row is `failed`. A row that failed
+    /// before sync schema v4 has none.
+    pub date_failed: Option<String>,
+}
+
+/// What may happen next to a `failed` album file, from [`AlbumFileRecord::retry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumFileRetry {
+    /// Album file retry `number` of [`crate::pacing::ALBUM_FILE_RETRIES`] may start from
+    /// `not_before` on.
+    Scheduled {
+        number: u32,
+        not_before: DateTime<Utc>,
+    },
+    /// The file has used every album file retry, so its album resets.
+    UsedUp,
 }
 
 /// Row from `delivered_album_files` (Phase 5 file-ID album delivery records).
@@ -560,6 +579,30 @@ pub struct SourceSongRow {
     pub date_queued: Option<String>,
     pub date_downloaded: Option<String>,
     pub date_delivered: Option<String>,
+    /// Why an album row waits, shown under its status badge. `None` for a track-mode song and
+    /// for an album with nothing to say.
+    pub status_note: Option<SongStatusNote>,
+}
+
+/// Why an album on Source Detail waits, decided by the sync engine. The page words it, and the
+/// limits travel with the note so the page repeats no pacing number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SongStatusNote {
+    /// A `downloading` album with a failed file that has an album file retry left. `retry` and
+    /// `not_before` (RFC 3339 UTC) come from the file whose retry may start first.
+    AlbumFileRetry {
+        failed_files: u32,
+        retry: u32,
+        retry_limit: u32,
+        not_before: String,
+    },
+    /// A `new` album that was searched before or has a failed peer, which its next search skips.
+    AlbumSearch {
+        search_attempts: u32,
+        attempt_limit: u32,
+        failed_peers: u32,
+    },
 }
 
 /// Paginated song list and source-scoped metrics returned by [`super::SongStore::get_source_songs`].
@@ -1018,6 +1061,9 @@ pub enum SongError {
         from: AlbumFileStatus,
         to: AlbumFileStatus,
     },
+    /// The `album_files` row used every album file retry, so it gets no other. Nothing was
+    /// changed.
+    AlbumFileRetriesUsedUp(AlbumFileId),
     /// A track operation was asked of an album song, or the other way round.
     SearchModeMismatch {
         song_id: SongId,
@@ -1124,6 +1170,9 @@ impl fmt::Display for SongError {
                 f,
                 "invalid album file transition for {album_file_id}: {from} to {to}"
             ),
+            Self::AlbumFileRetriesUsedUp(id) => {
+                write!(f, "album file {id} has used every album file retry")
+            }
             Self::SearchModeMismatch {
                 song_id,
                 expected,
@@ -1182,6 +1231,7 @@ impl Error for SongError {
             | Self::CorruptData { .. }
             | Self::InvalidInput(_)
             | Self::InvalidAlbumFileTransition { .. }
+            | Self::AlbumFileRetriesUsedUp(_)
             | Self::SearchModeMismatch { .. }
             | Self::WrongSongStatus { .. }
             | Self::AlbumFilesAlreadySet(_)

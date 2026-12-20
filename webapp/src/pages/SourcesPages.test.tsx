@@ -579,4 +579,112 @@ describe("SourceDetailPage with built-in engine", () => {
       ).toBe(true);
     });
   });
+
+  it("words each status note under the status badge in this Mac's time zone, and none for a track", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 20, 12, 0, 0));
+    try {
+      const engineRow = (
+        title: string,
+        status: string,
+        searchMode: "album" | "track",
+        statusNote: Record<string, unknown> | null
+      ) => ({
+        song_id: `dc:${title}`,
+        rowid: 1,
+        artist: "Rick Wade",
+        title,
+        status,
+        membership_status: "pending",
+        source_type: "discogs",
+        search_mode: searchMode,
+        selected_format: null,
+        selected_bitrate: null,
+        delivered_path: null,
+        library_track_id: null,
+        library_playlist_id: null,
+        date_added: "2026-12-07T00:00:00Z",
+        date_queued: null,
+        date_downloaded: null,
+        date_delivered: null,
+        status_note: statusNote,
+      });
+      const fileRetry = (failedFiles: number, retry: number, notBefore: string) => ({
+        kind: "album_file_retry",
+        failed_files: failedFiles,
+        retry,
+        retry_limit: 3,
+        not_before: notBefore,
+      });
+      const search = (searchAttempts: number, failedPeers: number) => ({
+        kind: "album_search",
+        search_attempts: searchAttempts,
+        attempt_limit: 10,
+        failed_peers: failedPeers,
+      });
+      const utcOfLocal = (day: number, hour: number, minute: number) =>
+        new Date(2026, 11, day, hour, minute).toISOString().replace(".000Z", "Z");
+      const songs = [
+        engineRow("Retry later today", "downloading", "album", fileRetry(1, 2, utcOfLocal(20, 15, 42))),
+        engineRow("Retry tomorrow", "downloading", "album", fileRetry(2, 1, utcOfLocal(21, 9, 5))),
+        engineRow("Retry time passed", "downloading", "album", fileRetry(2, 1, utcOfLocal(20, 11, 59))),
+        engineRow("Retry time unknown", "downloading", "album", fileRetry(1, 3, "not a time")),
+        engineRow("Searched only", "new", "album", search(2, 0)),
+        engineRow("One failed peer", "new", "album", search(2, 1)),
+        engineRow("Three failed peers", "new", "album", search(2, 3)),
+        engineRow("Never searched", "new", "album", search(0, 1)),
+        engineRow("Plain track", "new", "track", null),
+      ];
+      const invokeMock = vi.fn(async (cmd: string) => {
+        if (cmd !== "get_source_songs") throw new Error(`unexpected cmd: ${cmd}`);
+        return {
+          source: makeTextfileSource(),
+          songs,
+          metrics: { total: songs.length, delivered: 0, pending: songs.length, active: 0, failed: 0 },
+          statuses: ["downloading", "new"],
+          page: 1,
+          per_page: 50,
+          total: songs.length,
+          total_pages: 1,
+        };
+      });
+      setAdaptersForTest({
+        library: makeMockLibrary(),
+        desktopShell: makeDesktopShell(async () => BUILT_IN_REFUSED_STATUS),
+        organizer: fakeOrganizer(),
+        syncApi: createTauriSyncApi(invokeMock as unknown as TauriInvokeFn),
+      });
+
+      render(
+        <MemoryRouter initialEntries={["/sources/1"]}>
+          <Routes>
+            <Route path="/sources/:id" element={<SourceDetailPage />} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      const noteOf = async (title: string) => {
+        const row = (await screen.findByText(title)).closest("tr");
+        if (!row) throw new Error(`${title} has no row`);
+        return row.querySelector("[data-status-note]")?.textContent ?? null;
+      };
+      expect(await noteOf("Retry later today")).toBe("1 file failed, retry 2 of 3 after 15:42");
+      expect(await noteOf("Retry tomorrow")).toBe(
+        "2 files failed, retry 1 of 3 after 2026-12-21 09:05"
+      );
+      expect(await noteOf("Retry time passed")).toBe("2 files failed, retry 1 of 3 due now");
+      expect(await noteOf("Retry time unknown")).toBe("1 file failed, retry 3 of 3 due now");
+      expect(await noteOf("Searched only")).toBe("Searched 2 of 10 times");
+      expect(await noteOf("One failed peer")).toBe(
+        "Searched 2 of 10 times, next search skips 1 failed peer"
+      );
+      expect(await noteOf("Three failed peers")).toBe(
+        "Searched 2 of 10 times, next search skips 3 failed peers"
+      );
+      expect(await noteOf("Never searched")).toBe("Next search skips 1 failed peer");
+      expect(await noteOf("Plain track")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

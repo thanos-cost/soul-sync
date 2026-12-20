@@ -83,7 +83,8 @@ pub use importer::{
 };
 pub use manual_search::{ManualSearchError, ManualSearchService};
 pub use migrations::{
-    sync_migrations, SYNC_MIGRATIONS, SYNC_SCHEMA_V1, SYNC_SCHEMA_V2, SYNC_SCHEMA_V3, SYNC_SCOPE,
+    sync_migrations, SYNC_MIGRATIONS, SYNC_SCHEMA_V1, SYNC_SCHEMA_V2, SYNC_SCHEMA_V3,
+    SYNC_SCHEMA_V4, SYNC_SCOPE,
 };
 pub use provider_seed::{
     parse_seed_args, seed_provider_secrets, SeedProviderSecretsError, SeedProviderSecretsOptions,

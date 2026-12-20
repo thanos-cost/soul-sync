@@ -218,6 +218,7 @@ struct MemoryState {
     restart_pending: Vec<TransferId>,
     searches: Vec<String>,
     enqueues: Vec<RecordedEnqueue>,
+    failing_enqueues: HashSet<(PeerUsername, RemotePath)>,
     removals: Vec<RecordedRemoval>,
     next_search_seq: u64,
     next_transfer_seq: u64,
@@ -256,6 +257,7 @@ impl Default for MemoryState {
             restart_pending: Vec::new(),
             searches: Vec::new(),
             enqueues: Vec::new(),
+            failing_enqueues: HashSet::new(),
             removals: Vec::new(),
             next_search_seq: 1,
             next_transfer_seq: 1,
@@ -607,6 +609,17 @@ impl InMemorySlskd {
     /// Return every [`Slskd::search`] query recorded so far.
     pub fn recorded_searches(&self) -> Result<Vec<String>, SlskdError> {
         Ok(self.lock()?.searches.clone())
+    }
+
+    /// List every later enqueue of `(username, filename)` in the answer's `failed` list, as slskd
+    /// does when it cannot start the transfer (`DownloadService.cs:659-668`), without queueing it.
+    pub fn fail_enqueues_of(
+        &self,
+        username: PeerUsername,
+        filename: RemotePath,
+    ) -> Result<(), SlskdError> {
+        self.lock()?.failing_enqueues.insert((username, filename));
+        Ok(())
     }
 
     /// Return every [`Slskd::enqueue`] call recorded so far.
@@ -1088,7 +1101,11 @@ impl Slskd for InMemorySlskd {
                         && existing.filename == file.filename
                         && is_active_download_state(&existing.state)
                 });
-                if already_active {
+                if already_active
+                    || guard
+                        .failing_enqueues
+                        .contains(&(username.clone(), file.filename.clone()))
+                {
                     skipped_count += 1;
                     continue;
                 }

@@ -1247,22 +1247,47 @@ async fn an_album_is_not_found_after_its_tenth_attempt_and_earlier_attempts_go_b
         &["Autechre - Amber", "Seefeel - Quique"],
     )
     .await;
-    let amber = h.song_titled("Amber");
-    for _ in 0..9 {
-        h.lifecycle.begin_search(&amber.source_id).expect("begin");
-        h.lifecycle
-            .defer_search_to_new(&amber.source_id)
-            .expect("defer");
+    let amber_id = format!("song_id={} ", h.song_titled("Amber").source_id);
+    let amber_lines = |lines: &[String], needle: &str| -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| line.contains(needle) && line.contains(&amber_id))
+            .cloned()
+            .collect()
+    };
+
+    for attempt in 1..=9 {
+        let (_, lines) = h.run().await;
+
+        let below = amber_lines(&lines, "album not found, below the attempt limit");
+        assert_eq!(below.len(), 1, "attempt {attempt}: {lines:#?}");
+        assert!(below[0].starts_with("INFO "), "{}", below[0]);
+        assert!(
+            below[0].contains(&format!("attempts={attempt}")),
+            "{}",
+            below[0]
+        );
+        assert!(below[0].contains("limit=10"), "{}", below[0]);
+        assert!(below[0].contains("run_id="), "{}", below[0]);
+        assert!(amber_lines(&lines, "album not found after the attempt limit").is_empty());
+        let amber = h.song_titled("Amber");
+        assert_eq!(amber.status, SongStatus::New);
+        assert_eq!(amber.search_attempts, attempt);
     }
 
-    let (outcome, _) = h.run().await;
+    let (outcome, lines) = h.run().await;
 
     let amber = h.song_titled("Amber");
     assert_eq!(amber.status, SongStatus::NotFound);
     assert_eq!(amber.search_attempts, 10);
+    let at_limit = amber_lines(&lines, "album not found after the attempt limit");
+    assert_eq!(at_limit.len(), 1, "{lines:#?}");
+    assert!(at_limit[0].starts_with("WARN "), "{}", at_limit[0]);
+    assert!(at_limit[0].contains("attempts=10"), "{}", at_limit[0]);
+    assert!(amber_lines(&lines, "below the attempt limit").is_empty());
     let quique = h.song_titled("Quique");
-    assert_eq!(quique.status, SongStatus::New);
-    assert_eq!(quique.search_attempts, 1);
+    assert_eq!(quique.status, SongStatus::NotFound);
+    assert_eq!(quique.search_attempts, 10);
     assert_eq!(outcome.counts.downloads_queued, 0);
     assert_eq!(outcome.headline, "Searched 2 songs, none found on Soulseek");
 }
@@ -5296,6 +5321,152 @@ async fn a_symlink_at_a_released_path_is_never_followed() {
     );
 }
 
+async fn album_with_a_file_waiting_for_a_retry(
+    tracks: usize,
+) -> (
+    Harness,
+    Vec<PathBuf>,
+    String,
+    DateTime<Utc>,
+    PipelineRunOutcome,
+    Vec<String>,
+) {
+    let h = Harness::new();
+    h.text_source("Albums", SearchMode::Album, &["Autechre - Amber"])
+        .await;
+    offer_album(&h, PEER, "Autechre", "Amber", tracks);
+    h.run().await;
+    let mut transfers = h.slskd.active_transfers().expect("transfers");
+    transfers.sort_by(|a, b| a.filename.as_str().cmp(b.filename.as_str()));
+    let (failing, done) = transfers.split_last().expect("album transfers");
+    let mut finished = Vec::new();
+    for transfer in done {
+        h.slskd
+            .drive_transfer(
+                &transfer.id,
+                TransferStep::State(TransferState::Completed(TransferEnd::Succeeded)),
+            )
+            .expect("finish");
+        finished.push(h.stage(transfer.filename.as_str(), transfer.size));
+    }
+    for attempt in 1..=3u64 {
+        if attempt > 1 {
+            h.slskd
+                .drive_transfer(&failing.id, TransferStep::RetryWait)
+                .expect("retry wait");
+        }
+        h.slskd
+            .drive_transfer(
+                &failing.id,
+                TransferStep::Progress {
+                    bytes_transferred: failing.size * 85 / 100,
+                },
+            )
+            .expect("progress");
+        h.slskd
+            .drive_transfer(
+                &failing.id,
+                TransferStep::Fail {
+                    end: TransferEnd::Errored,
+                    exception: "Unable to read data from the transport connection: Connection reset by peer.".to_string(),
+                },
+            )
+            .expect("fail");
+    }
+    a_poll_interval_later(&h);
+    let (outcome, lines) = h.run().await;
+    let failed_at = h.clock.now_utc();
+    let album = h.song_titled("Amber");
+    assert_eq!(album.status, SongStatus::Downloading);
+    let statuses: Vec<AlbumFileStatus> = h
+        .store
+        .get_album_files(&album.source_id)
+        .expect("album files")
+        .iter()
+        .map(|file| file.status)
+        .collect();
+    let mut expected = vec![AlbumFileStatus::Downloaded; done.len()];
+    expected.push(AlbumFileStatus::Failed);
+    assert_eq!(statuses, expected, "the last file waits for its retry");
+    finished.sort();
+    (
+        h,
+        finished,
+        failing.filename.as_str().to_string(),
+        failed_at,
+        outcome,
+        lines,
+    )
+}
+
+async fn an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_bound() {
+    let (h, finished, _, failed_at, _, _) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    let lines = run_at(&h, failed_at + TimeDelta::days(8)).await;
+
+    assert_eq!(staging_files(&h).0, finished, "kept after 8 days");
+    assert!(
+        lines_with(&lines, "abandoned staged file deleted").is_empty(),
+        "{lines:#?}"
+    );
+    assert_eq!(h.song_titled("Amber").status, SongStatus::Downloading);
+    let root = h.downloads.parent().expect("slskd folder");
+    let kept: Vec<(String, String, bool)> = finished
+        .iter()
+        .map(|path| {
+            let below = path.strip_prefix(root).expect("below the slskd folder");
+            (below.display().to_string(), PEER.to_string(), false)
+        })
+        .collect();
+    let bound: Vec<(String, String, bool)> = bindings(&h)
+        .into_iter()
+        .filter(|(path, _, _)| kept.iter().any(|(kept_path, _, _)| kept_path == path))
+        .collect();
+    assert_eq!(bound, kept, "every binding of a kept file stays unreleased");
+}
+
+#[tokio::test]
+async fn an_album_file_waiting_for_a_retry_is_not_a_run_error() {
+    let (_, _, _, _, outcome, lines) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    assert_ne!(outcome.level, HeadlineLevel::Error, "{}", outcome.headline);
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.contains("pipeline run error")),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn an_album_with_a_failed_file_is_delivered_whole_after_the_retry() {
+    let (h, finished, waiting, failed_at, _, _) = album_with_a_file_waiting_for_a_retry(3).await;
+
+    run_at(&h, failed_at + TimeDelta::hours(1)).await;
+    let retried = h.slskd.active_transfers().expect("active transfers");
+    assert_eq!(retried.len(), 1, "only the waiting file is enqueued again");
+    assert_eq!(retried[0].username.as_str(), PEER);
+    assert_eq!(retried[0].filename.as_str(), waiting);
+    h.finish_transfers();
+    a_poll_interval_later(&h);
+    let (outcome, _) = h.run().await;
+
+    assert_eq!(outcome.counts.delivered, 1);
+    assert_eq!(h.song_titled("Amber").status, SongStatus::Delivered);
+    let album_dir = h.dest.join("Albums").join("Autechre - Amber");
+    for n in 1..=3 {
+        let delivered = album_dir.join(format!("{n:02} - Track {n}.flac"));
+        assert!(
+            delivered.exists(),
+            "{delivered:?} in {:?}",
+            list_tree(&h.dest)
+        );
+    }
+    for file in &finished {
+        assert!(!file.exists(), "delivery took {file:?} from staging");
+    }
+}
+
 const ABANDONED_ROWS: &[(&str, SharedRuleRow)] = &[
     ("Remove of a finished track", || {
         Box::pin(a_removed_finished_track_loses_its_staged_file_seven_days_after_the_remove())
@@ -5332,6 +5503,9 @@ const ABANDONED_ROWS: &[(&str, SharedRuleRow)] = &[
     }),
     ("a symlink at a released path", || {
         Box::pin(a_symlink_at_a_released_path_is_never_followed())
+    }),
+    ("an album file waiting for a retry", || {
+        Box::pin(an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_bound())
     }),
 ];
 

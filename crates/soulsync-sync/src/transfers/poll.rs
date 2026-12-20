@@ -7,20 +7,20 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 
 use crate::cancel::CancelToken;
 use crate::events::{DownloadsProgressSnapshot, SyncChange, SyncDomain};
 use crate::pacing;
-use crate::search_strategy::SelectedCandidate;
+use crate::search_strategy::{get_basename, SelectedCandidate};
 use crate::slskd::{
-    enqueue_track_file, is_terminal_state, DownloadTransfer, EnqueueFileRequest, PeerUsername,
-    RemotePath, TransferId,
+    enqueue_track_file, in_progress_download, is_terminal_state, DownloadTransfer,
+    EnqueueFileRequest, PeerUsername, RemotePath, SlskdError, TransferId, UnavailableReason,
 };
 use crate::songs::{
-    AlbumFileRecord, AlbumFileStatus, QueueTrackSelection, SearchMode, SongId, SongRecord,
-    SongStatus, SongStore, SourceHold, StagedBinding, StagedBindingRecord, StagedBindingWrite,
-    StallProgressUpdate,
+    AlbumFileId, AlbumFileRecord, AlbumFileRetry, AlbumFileStatus, QueueTrackSelection, SearchMode,
+    SongError, SongId, SongRecord, SongStatus, SongStore, SourceHold, StagedBinding,
+    StagedBindingRecord, StagedBindingWrite, StallProgressUpdate,
 };
 use crate::staging::{
     BoundFiles, DeleteOutcome, FinishedTransfer, Located, StagedDelete, StagedFile, StagingIndex,
@@ -243,6 +243,23 @@ struct Cycle<'a> {
     unparsed_queue_now: HashSet<SongId>,
     outcome: PollCycleOutcome,
     songs_changed: bool,
+}
+
+enum AlbumFileRetried {
+    Enqueued,
+    Refused,
+    LeftDue,
+    AlbumChanged,
+}
+
+fn is_peer_refusal(err: &SlskdError) -> bool {
+    matches!(
+        err,
+        SlskdError::Unavailable {
+            reason: UnavailableReason::HttpStatus(_),
+            ..
+        } | SlskdError::Rejected { .. }
+    )
 }
 
 /// What one track song needs this cycle.
@@ -823,11 +840,7 @@ impl Cycle<'_> {
 
     /// `automator/poller.py::poll_album_downloads` and `check_stalled_albums` for one album.
     async fn poll_album(&mut self, album: &SongRecord) -> Result<(), TransferError> {
-        let files = self
-            .deps
-            .lifecycle
-            .store()
-            .get_album_files(&album.source_id)?;
+        let files = self.album_files(album)?;
         match self.deps.lifecycle.store().source_hold(&album.source_id)? {
             SourceHold::Active => {}
             SourceHold::Disabled => {
@@ -846,6 +859,9 @@ impl Cycle<'_> {
         let mut statuses: Vec<AlbumFileStatus> = Vec::with_capacity(files.len());
         let mut local_paths: Vec<Option<String>> = Vec::with_capacity(files.len());
         let mut queued_bytes = 0u64;
+        let mut rows_changed = false;
+        let mut needs_retry_scheduled_line: Vec<AlbumFileId> = Vec::new();
+        let mut due: Vec<&AlbumFileRecord> = Vec::new();
         for file in &files {
             let mut status = file.status;
             let mut local_path = file.local_path.clone();
@@ -867,9 +883,12 @@ impl Cycle<'_> {
                     AlbumFileAction::Failed(reason) => {
                         self.deps.lifecycle.mark_album_file_failed(file.id)?;
                         status = AlbumFileStatus::Failed;
+                        rows_changed = true;
+                        needs_retry_scheduled_line.push(file.id);
                         tracing::warn!(
                             song_id = %album.source_id,
                             peer = %file.slsk_username,
+                            file = %get_basename(file.filename.as_str()),
                             reason = %reason,
                             "album file failed"
                         );
@@ -878,9 +897,18 @@ impl Cycle<'_> {
                         if !self.reenqueue(&row).await {
                             self.deps.lifecycle.mark_album_file_failed(file.id)?;
                             status = AlbumFileStatus::Failed;
+                            rows_changed = true;
+                            needs_retry_scheduled_line.push(file.id);
                         }
                     }
                 }
+            } else if self.logged_in
+                && matches!(
+                    file.retry(),
+                    Some(AlbumFileRetry::Scheduled { not_before, .. }) if not_before <= self.now
+                )
+            {
+                due.push(file);
             }
             statuses.push(status);
             local_paths.push(local_path);
@@ -892,10 +920,59 @@ impl Cycle<'_> {
         {
             return self.complete_album(album, &local_paths);
         }
-        if self.logged_in && statuses.contains(&AlbumFileStatus::Failed) {
-            return self
-                .reset_album(album, &files, "an album file failed")
-                .await;
+        let used_up = |rows: &[AlbumFileRecord]| {
+            rows.iter()
+                .any(|file| file.retry() == Some(AlbumFileRetry::UsedUp))
+        };
+        let mut reread = if rows_changed {
+            Some(self.album_files(album)?)
+        } else {
+            None
+        };
+        if !due.is_empty() && !used_up(reread.as_deref().unwrap_or(&files)) {
+            for file in due {
+                match self.retry_album_file(album, file).await? {
+                    AlbumFileRetried::Enqueued => {}
+                    AlbumFileRetried::Refused => {
+                        needs_retry_scheduled_line.push(file.id);
+                        let rows = self.album_files(album)?;
+                        if used_up(&rows) {
+                            rows_changed = true;
+                            break;
+                        }
+                    }
+                    AlbumFileRetried::LeftDue => continue,
+                    AlbumFileRetried::AlbumChanged => return Ok(()),
+                }
+                rows_changed = true;
+            }
+            if rows_changed {
+                reread = Some(self.album_files(album)?);
+            }
+        }
+        let files_now = reread.as_deref().unwrap_or(&files);
+        if self.logged_in && used_up(files_now) {
+            let reason = format!(
+                "an album file failed after {} retries",
+                pacing::ALBUM_FILE_RETRIES
+            );
+            return self.reset_album(album, &files, &reason).await;
+        }
+        for file in files_now
+            .iter()
+            .filter(|file| needs_retry_scheduled_line.contains(&file.id))
+        {
+            if let Some(AlbumFileRetry::Scheduled { number, not_before }) = file.retry() {
+                tracing::info!(
+                    song_id = %album.source_id,
+                    peer = %file.slsk_username,
+                    file = %get_basename(file.filename.as_str()),
+                    retry = number,
+                    of = pacing::ALBUM_FILE_RETRIES,
+                    not_before = %not_before.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    "album file retry scheduled"
+                );
+            }
         }
         if self.accrue_active_time(album, queued_bytes, pacing::ALBUM_STALL_ACTIVE)? {
             let reason = format!(
@@ -915,6 +992,14 @@ impl Cycle<'_> {
     /// partial files removed, while the album stays `downloading` with every `album_files` row:
     /// the finished files stay referenced, and the album completes only once every file is
     /// downloaded, so it is never delivered with a file missing.
+    fn album_files(&self, album: &SongRecord) -> Result<Vec<AlbumFileRecord>, TransferError> {
+        Ok(self
+            .deps
+            .lifecycle
+            .store()
+            .get_album_files(&album.source_id)?)
+    }
+
     async fn poll_album_without_source(
         &mut self,
         album: &SongRecord,
@@ -1372,11 +1457,7 @@ impl Cycle<'_> {
         let Some(size) = NonZeroU64::new(row.size) else {
             return false;
         };
-        let request = [EnqueueFileRequest {
-            filename: row.filename.clone(),
-            size,
-        }];
-        match self.deps.slskd.enqueue(&row.username, &request).await {
+        match self.enqueue_again(&row.username, &row.filename, size).await {
             Ok(_) => {
                 tracing::info!(peer = %row.username, "re-enqueued a download slskd lost at its restart");
                 self.claimed.insert(row.id.clone());
@@ -1390,6 +1471,151 @@ impl Cycle<'_> {
                 );
                 false
             }
+        }
+    }
+
+    async fn enqueue_again(
+        &self,
+        peer: &PeerUsername,
+        filename: &RemotePath,
+        size: NonZeroU64,
+    ) -> Result<Vec<DownloadTransfer>, SlskdError> {
+        let request = [EnqueueFileRequest {
+            filename: filename.clone(),
+            size,
+        }];
+        let outcome = self.deps.slskd.enqueue(peer, &request).await?;
+        Ok(outcome.enqueued)
+    }
+
+    async fn retry_album_file(
+        &mut self,
+        album: &SongRecord,
+        file: &AlbumFileRecord,
+    ) -> Result<AlbumFileRetried, TransferError> {
+        let Some(size) = NonZeroU64::new(file.size) else {
+            return Ok(AlbumFileRetried::LeftDue);
+        };
+        let file_name = get_basename(file.filename.as_str());
+        let cause = match self
+            .enqueue_again(&file.slsk_username, &file.filename, size)
+            .await
+        {
+            Ok(enqueued) if enqueued.iter().any(|row| row.filename == file.filename) => {
+                return self.record_album_file_retry(album, file, enqueued).await;
+            }
+            Ok(_) => {
+                match in_progress_download(
+                    self.deps.slskd.as_ref(),
+                    &file.slsk_username,
+                    &file.filename,
+                )
+                .await
+                {
+                    Ok(Some(_)) => {
+                        return self.record_album_file_retry(album, file, Vec::new()).await;
+                    }
+                    Ok(None) => "slskd listed the file as failed in its enqueue answer".to_string(),
+                    Err(err) => {
+                        tracing::debug!(
+                            song_id = %album.source_id,
+                            file = %file_name,
+                            cause = %err,
+                            "album file retry not enqueued: slskd did not say whether the file is in progress"
+                        );
+                        return Ok(AlbumFileRetried::LeftDue);
+                    }
+                }
+            }
+            Err(cause) if !is_peer_refusal(&cause) => {
+                tracing::debug!(
+                    song_id = %album.source_id,
+                    file = %file_name,
+                    cause = %cause,
+                    "album file retry not enqueued: the request did not reach the peer"
+                );
+                return Ok(AlbumFileRetried::LeftDue);
+            }
+            Err(cause) => cause.to_string(),
+        };
+        // slskd answers HTTP 500 both for a lost login and for a peer it cannot reach,
+        // so one more server state read tells them apart.
+        let logged_in = match self.deps.slskd.server_state().await {
+            Ok(state) => state.is_connected && state.is_logged_in,
+            Err(err) => {
+                tracing::debug!(cause = %err, "slskd server state unavailable");
+                false
+            }
+        };
+        if !logged_in {
+            tracing::debug!(
+                song_id = %album.source_id,
+                file = %file_name,
+                cause = %cause,
+                "album file retry not enqueued: slskd is not logged in"
+            );
+            return Ok(AlbumFileRetried::LeftDue);
+        }
+        let retry = match self.deps.lifecycle.refuse_album_file_retry(file.id) {
+            Ok(retry) => retry,
+            Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
+                return Ok(AlbumFileRetried::AlbumChanged)
+            }
+            Err(err) => return Err(err.into()),
+        };
+        self.songs_changed = true;
+        tracing::warn!(
+            song_id = %album.source_id,
+            peer = %file.slsk_username,
+            file = %file_name,
+            retry,
+            of = pacing::ALBUM_FILE_RETRIES,
+            cause = %cause,
+            "album file retry refused"
+        );
+        Ok(AlbumFileRetried::Refused)
+    }
+
+    async fn record_album_file_retry(
+        &mut self,
+        album: &SongRecord,
+        file: &AlbumFileRecord,
+        enqueued: Vec<DownloadTransfer>,
+    ) -> Result<AlbumFileRetried, TransferError> {
+        let file_name = get_basename(file.filename.as_str());
+        match self.deps.lifecycle.retry_album_file(file.id) {
+            Ok(retry) => {
+                self.songs_changed = true;
+                let joined = enqueued.is_empty();
+                for row in enqueued {
+                    self.claimed.insert(row.id.clone());
+                    self.index
+                        .insert((row.username.clone(), row.filename.clone()), row);
+                }
+                tracing::info!(
+                    song_id = %album.source_id,
+                    peer = %file.slsk_username,
+                    file = %file_name,
+                    retry,
+                    of = pacing::ALBUM_FILE_RETRIES,
+                    joined,
+                    "album file retry enqueued"
+                );
+                Ok(AlbumFileRetried::Enqueued)
+            }
+            Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
+                for row in &enqueued {
+                    self.claimed.insert(row.id.clone());
+                    self.cancel_transfer(row).await;
+                }
+                tracing::debug!(
+                    song_id = %album.source_id,
+                    file = %file_name,
+                    "album file retry cancelled: the album no longer downloads the file"
+                );
+                Ok(AlbumFileRetried::AlbumChanged)
+            }
+            Err(err) => Err(err.into()),
         }
     }
 

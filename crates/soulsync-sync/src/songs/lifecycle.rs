@@ -135,13 +135,15 @@ pub const ALLOWED_MEMBERSHIP_TRANSITIONS: &[(MembershipStatus, MembershipStatus)
 
 /// Exhaustive table of allowed `(from, to)` transitions for `album_files.status`.
 ///
-/// Rows enter `Queued` only on insert. A self-transition is a retry of the same call after a
-/// crash between the commit and the caller's next step.
+/// Rows enter `Queued` on insert and through an album file retry, which only
+/// [`SongLifecycle::retry_album_file`] performs. A self-transition is a retry of the same call
+/// after a crash between the commit and the caller's next step, or a refused album file retry.
 pub const ALLOWED_ALBUM_FILE_TRANSITIONS: &[(AlbumFileStatus, AlbumFileStatus)] = &[
     (AlbumFileStatus::Queued, AlbumFileStatus::Downloaded),
     (AlbumFileStatus::Queued, AlbumFileStatus::Failed),
     (AlbumFileStatus::Downloaded, AlbumFileStatus::Downloaded),
     (AlbumFileStatus::Failed, AlbumFileStatus::Failed),
+    (AlbumFileStatus::Failed, AlbumFileStatus::Queued),
 ];
 
 /// Return `true` when transitioning `songs.status` from `from` to `to` is allowed.
@@ -574,7 +576,8 @@ impl SongLifecycle {
         )
     }
 
-    /// Album file transfer ended without the file: `Queued -> Failed`. Repeating it is a no-op.
+    /// Album file transfer ended without the file: `Queued -> Failed`, recording the failure
+    /// time. Repeating it is a no-op that keeps the first failure time.
     pub fn mark_album_file_failed(&self, album_file_id: AlbumFileId) -> Result<(), SongError> {
         self.store.transition_album_file_status(
             album_file_id,
@@ -583,6 +586,30 @@ impl SongLifecycle {
             None,
             &self.now(),
         )
+    }
+
+    /// Album file retry enqueued: `Failed -> Queued`. Adds 1 to the file's retry count, clears
+    /// its failure time and sets its queue time to now, so a finished file at the transfer's
+    /// location is checked against the new transfer. Returns the new retry count.
+    ///
+    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], a file
+    /// that used every retry with [`SongError::AlbumFileRetriesUsedUp`], and a file whose album is
+    /// no longer `downloading` with [`SongError::WrongSongStatus`]. Each refusal changes nothing.
+    pub fn retry_album_file(&self, album_file_id: AlbumFileId) -> Result<u32, SongError> {
+        self.store
+            .transition_retry_album_file(album_file_id, &self.now())
+    }
+
+    /// Album file retry refused by the peer: the file stays `failed`, its retry count goes up by
+    /// 1 and its failure time becomes now, so the wait before the next retry starts again.
+    /// Returns the new retry count.
+    ///
+    /// Refuses a file that is not `failed` with [`SongError::InvalidAlbumFileTransition`], a file
+    /// that used every retry with [`SongError::AlbumFileRetriesUsedUp`], and a file whose album is
+    /// no longer `downloading` with [`SongError::WrongSongStatus`]. Each refusal changes nothing.
+    pub fn refuse_album_file_retry(&self, album_file_id: AlbumFileId) -> Result<u32, SongError> {
+        self.store
+            .transition_refuse_album_file_retry(album_file_id, &self.now())
     }
 
     /// Commit a first track delivery (`Downloaded -> Delivered`) or an upgrade

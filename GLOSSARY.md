@@ -316,6 +316,10 @@ _Avoid_: stop, suspend, disable
 Time that counts toward a download's stall limit: only time while the sync engine runs and slskd reports logged in, at most one poll interval per poll tick. Sleep, pause, quit and outages add none.
 _Avoid_: stall time, elapsed time
 
+**Album file retry**:
+The sync engine downloading one failed file of a downloading album again from the same peer, at least 1 hour after that file last failed. Each file gets up to 3 before the album resets. It is distinct from Retry, the user's action that sends a song back to `new`.
+_Avoid_: re-download, transfer retry
+
 **Search gate**:
 The one pacing point every slskd search of the sync engine passes through, manual or automated: one search at a time, two starts at least 2 s apart, and a bounded retry when slskd answers 429. Code calls it `SearchGate`.
 _Avoid_: search lock, start gate, rate limiter

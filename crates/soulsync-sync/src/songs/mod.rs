@@ -25,6 +25,7 @@
 //!   while preserving `delivered_path`, `delivered_file_id`, and `delivered_size` so Phase 5
 //!   delivery can adopt existing files on disk without making `(2)` duplicates.
 
+mod album_file_retry;
 mod lifecycle;
 mod store;
 mod types;
@@ -39,16 +40,16 @@ pub use store::SongStore;
 pub(crate) use types::DeliveryCommitTarget;
 pub use types::{
     ActiveMembership, AlbumDeliveryCommit, AlbumDeliveryCommitted, AlbumFileId, AlbumFilePlacement,
-    AlbumFileRecord, AlbumFileStatus, AlbumPlacement, CommittedAlbumPlacement, CommittedPlacement,
-    DeliveredAlbumFileLocation, DeliveredAlbumFileRecord, DeliveredFileLocation,
-    DeliveredMembership, DeliveredStaging, DeliveryCandidate, DeliveryRecordRef, LibraryFileId,
-    ManualEnqueueFile, ManualEnqueueFolder, MembershipStatus, NewAlbumFile, NewSong,
-    PipelineRunRecord, PipelineRunStart, PreSearchSnapshot, QueueTrackSelection, RetryResetCounts,
-    SearchMode, SongError, SongId, SongMembership, SongRecord, SongStatus, SortDirection,
-    SourceMetrics, SourcePk, SourceSongRow, SourceSongStatusFilter, SourceSongsPageData,
-    SourceSongsQuery, SourceSongsSort, SourceType, StagedBinding, StagingReferences,
-    StallProgressUpdate, TrackDeliveryCommit, TrackDeliveryCommitted, TrackDeliveryKind,
-    TrackPlacement,
+    AlbumFileRecord, AlbumFileRetry, AlbumFileStatus, AlbumPlacement, CommittedAlbumPlacement,
+    CommittedPlacement, DeliveredAlbumFileLocation, DeliveredAlbumFileRecord,
+    DeliveredFileLocation, DeliveredMembership, DeliveredStaging, DeliveryCandidate,
+    DeliveryRecordRef, LibraryFileId, ManualEnqueueFile, ManualEnqueueFolder, MembershipStatus,
+    NewAlbumFile, NewSong, PipelineRunRecord, PipelineRunStart, PreSearchSnapshot,
+    QueueTrackSelection, RetryResetCounts, SearchMode, SongError, SongId, SongMembership,
+    SongRecord, SongStatus, SongStatusNote, SortDirection, SourceMetrics, SourcePk, SourceSongRow,
+    SourceSongStatusFilter, SourceSongsPageData, SourceSongsQuery, SourceSongsSort, SourceType,
+    StagedBinding, StagingReferences, StallProgressUpdate, TrackDeliveryCommit,
+    TrackDeliveryCommitted, TrackDeliveryKind, TrackPlacement,
 };
 pub(crate) use types::{SourceHold, StagedBindingRecord, StagedBindingWrite};
 
