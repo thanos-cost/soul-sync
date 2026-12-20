@@ -1012,7 +1012,6 @@ pub struct EngineWiring {
     pub readiness: Arc<EngineReadiness>,
     pub time_zone: ScheduleTimeZone,
     pub intervals: SchedulerIntervals,
-    /// The pacing of each pipeline run, the login wait before its first search included.
     pub pipeline_pacing: PipelinePacingConfig,
     /// Whether macOS opened this app at login. The engine's start line repeats it, so `engine.log`
     /// shows the owner whether a login launch found the login item flag.
@@ -2476,8 +2475,6 @@ pub(crate) mod test_engine {
                         chrono::FixedOffset::east_opt(0).expect("utc offset"),
                     ),
                     intervals: SchedulerIntervals::default(),
-                    // The test clock moves only when a test moves it, so a run's login checks
-                    // take no gap here. `tests/pipeline_run.rs` covers the 5 s gap.
                     pipeline_pacing: PipelinePacingConfig {
                         login_check_gap: Duration::ZERO,
                         ..PipelinePacingConfig::default()

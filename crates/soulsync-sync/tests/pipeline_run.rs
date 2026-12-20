@@ -871,7 +871,6 @@ async fn searches_are_spaced_by_the_gate_and_by_the_no_match_delay_on_the_clock(
     assert_eq!(
         starts,
         vec![
-            // slskd is logged in from the start, so the login checks take one 5 s gap.
             (5, "Boards of Canada Roygbiv".to_string()),
             // A match adds no delay: the gate's 2 s start gap alone spaces the next search.
             (7, "Aphex Twin Xtal".to_string()),
@@ -1048,7 +1047,6 @@ async fn three_consecutive_slskd_errors_stop_the_loop_and_restore_every_song() {
     let h = Harness::new();
     let tracks = ["A - One", "B - Two", "C - Three", "D - Four", "E - Five"];
     h.text_source("Crate A", SearchMode::Track, &tracks).await;
-    // slskd passes the run's login checks and then refuses every search.
     h.slskd
         .refuse_every_call(SlskdCall::StartSearch, Some(unavailable()));
 
@@ -1202,8 +1200,6 @@ async fn the_mid_loop_poll_is_skipped_when_the_tenth_album_found_nothing() {
     assert_eq!(outcome.counts.downloads_queued, 0);
     assert_eq!(h.slskd.call_count(SlskdCall::GetDownloads), 1);
     assert!(lines_with(&lines, "mid-loop transfer poll").is_empty());
-    // An album that found nothing adds no delay: the gate alone spaces the ten searches, after
-    // the 5 s gap of the login checks.
     let starts: Vec<i64> = h
         .timed
         .starts()
@@ -2824,14 +2820,9 @@ async fn a_run_cancelled_during_delivery_finishes_the_current_song_and_stops() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Waiting for slskd to log in before the first search
-// ---------------------------------------------------------------------------------------------
-
 const RUN_WAITS_FOR_LOGIN: &str = "run waits for slskd to log in before searching";
 const RUN_LOGGED_IN: &str = "slskd logged in, run searches";
 
-/// Log slskd out now and back in once `after` has passed on the clock.
 fn log_out_until(h: &Harness, after: Duration) {
     h.slskd
         .set_server_state(ServerState::disconnected())
@@ -2860,7 +2851,6 @@ async fn a_run_waits_for_slskd_to_log_in_and_then_searches_as_usual() {
     assert_eq!(outcome.headline, "Queued 1 new download");
     assert_eq!(outcome.level, HeadlineLevel::Info);
     assert_eq!(h.song_titled(BOC.1).status, SongStatus::Queued);
-    // Checks fail at 0, 5 and 10 s and pass at 15 and 20 s, two in a row one gap apart.
     let starts: Vec<i64> = h
         .timed
         .starts()
@@ -2882,7 +2872,6 @@ async fn a_run_waits_for_slskd_to_log_in_and_then_searches_as_usual() {
 
 const SEARCHES_SKIPPED: &str = "slskd not logged in to Soulseek, searches skipped";
 
-/// What a search changes on every song: title, status, `search_attempts`, `last_search_date`.
 fn search_state(h: &Harness) -> Vec<(String, SongStatus, i64, Option<String>)> {
     let mut state: Vec<_> = h
         .songs()
@@ -2916,7 +2905,6 @@ async fn a_run_skips_its_searches_when_slskd_stays_logged_out_for_the_whole_wait
         .await;
     h.offer_tracks(&[BOC, APHEX]);
     offer_album(&h, PEER, "Autechre", "Amber", 2);
-    // Aphex Twin was not found 8 days ago, past the 7-day retry cooldown.
     let aphex = h.song_titled(APHEX.1);
     h.lifecycle.begin_search(&aphex.source_id).expect("begin");
     h.lifecycle
@@ -2960,7 +2948,6 @@ async fn a_run_skips_its_searches_when_slskd_stays_logged_out_for_the_whole_wait
     assert_eq!(runs[0].status, PipelineRunStatus::Completed);
 }
 
-/// Record the dest root's own sentinel again after [`break_sentinel`].
 fn mend_sentinel(h: &Harness) {
     let dest_path = DestRootPath::from_path(h.dest.clone()).expect("dest root path");
     let sentinel = match adopt_or_create(&dest_path).expect("sentinel") {
@@ -5025,7 +5012,6 @@ async fn a_binding_left_by_a_stop_after_a_delivery_never_deletes_the_next_downlo
 async fn delivered_with_a_stale_binding(h: &Harness) -> DateTime<Utc> {
     finish_into(h, &transfer_from(h, PEER_A), &intro_exact(h), 1);
     h.run().await;
-    // The stale binding is bound and released at one instant, after the run's login wait.
     let bound_at = h.clock.now_utc();
     assert_eq!(intro_song(h, "Autechre").status, SongStatus::Delivered);
     assert!(!intro_exact(h).exists());

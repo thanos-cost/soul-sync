@@ -5,9 +5,6 @@ use crate::pacing;
 /// The pacing and limit numbers one pipeline run uses. [`Default`] takes every value from
 /// [`crate::pacing`], which cites the line of the legacy setup for each. Tests keep the defaults and move a
 /// `FakeClock` instead of shrinking them.
-///
-/// The three `login_*` values have no legacy line: they pace the login wait before a run's first
-/// search, which uses the scheduler's wake checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelinePacingConfig {
     pub no_match_delay: Duration,

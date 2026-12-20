@@ -52,13 +52,10 @@ pub(super) async fn run_once(
     run.finish(flow).await
 }
 
-/// How the wait for slskd to log in before the first search ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Login {
     LoggedIn,
-    /// The login wait limit passed first.
     NotLoggedIn,
-    /// Sleep, pause or shutdown fired the run's `CancelToken` during the wait.
     Interrupted,
 }
 
@@ -74,7 +71,6 @@ pub(super) struct RunSummary {
     pub searched: u64,
     /// Set when delivery was skipped because the dest root is unusable.
     pub dest_warning: Option<&'static str>,
-    /// `true` when slskd did not log in within the login wait limit, so the run searched nothing.
     pub searches_skipped: bool,
 }
 
@@ -102,7 +98,6 @@ impl Run<'_> {
                     return Flow::Interrupted;
                 }
             }
-            // No retry reset either, so no song changes while nothing searches it.
             Login::NotLoggedIn => self.summary.searches_skipped = true,
             Login::Interrupted => return Flow::Interrupted,
         }
@@ -134,7 +129,6 @@ impl Run<'_> {
         Flow::Continue
     }
 
-    /// Reset retryable songs, run the three search loops, then poll transfers.
     async fn search_and_poll(&mut self) -> Flow {
         self.reset_retries();
 
@@ -240,8 +234,6 @@ impl Run<'_> {
         flow
     }
 
-    /// Wait until slskd reports logged in on the scheduler's checks in a row, one gap apart, for
-    /// at most the login wait limit. A cancel ends the wait at once.
     async fn wait_for_login(&self) -> Login {
         let pacing = self.deps.pacing;
         let checks = LoginChecks {
@@ -263,7 +255,6 @@ impl Run<'_> {
                         );
                     }
                 });
-            // A cancel wins over a login, and a login at the limit still counts.
             tokio::select! {
                 biased;
                 () = self.cancel.cancelled() => Login::Interrupted,
