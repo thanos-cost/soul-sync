@@ -40,8 +40,11 @@ pub(super) struct LoopReport {
     pub delivered: u64,
     /// Tracks or albums whose search finished, with or without a match.
     pub searched: u64,
-    /// `true` when the loop wrote a `pipeline run error` line.
+    /// `true` when the loop wrote a `pipeline run error` line other than a song failure.
     pub errors: bool,
+    /// Songs whose search, browse or enqueue slskd refused, each logged as a `pipeline run
+    /// error` line. A breaker trip is an error, not a song failure.
+    pub song_failures: u64,
     /// `true` when the run's `CancelToken` stopped the loop.
     pub interrupted: bool,
 }
@@ -766,8 +769,9 @@ impl<'a> Searcher<'a> {
         song: &SongRecord,
         err: &SlskdError,
     ) {
-        self.error(
-            report,
+        report.song_failures += 1;
+        logging::run_error(
+            self.run_id,
             context,
             &format!("song {}: {err}", song.source_id.as_str()),
         );

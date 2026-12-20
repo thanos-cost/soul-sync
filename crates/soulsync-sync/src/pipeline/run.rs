@@ -55,8 +55,10 @@ pub(super) async fn run_once(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunSummary {
     pub counts: EngineRunCounts,
-    /// `true` once any `pipeline run error` line was written for this run.
+    /// `true` once a `pipeline run error` line other than a song failure was written.
     pub errors: bool,
+    /// Songs whose search, browse or enqueue slskd refused, without counting a breaker trip.
+    pub song_failures: u64,
     /// Enabled sources that returned no songs and hold no memberships.
     pub zero_song_sources: Vec<String>,
     /// Tracks and albums whose search finished (match or not).
@@ -246,6 +248,7 @@ impl Run<'_> {
         self.summary.counts.delivered += report.delivered;
         self.summary.searched += report.searched;
         self.summary.errors |= report.errors;
+        self.summary.song_failures += report.song_failures;
         if report.interrupted {
             Flow::Interrupted
         } else {
@@ -262,7 +265,8 @@ impl Run<'_> {
                 HeadlineLevel::Warning,
             ),
             Flow::Continue => {
-                let (headline, level) = headline(&self.summary);
+                let (headline, level) =
+                    with_song_failures(headline(&self.summary), self.summary.song_failures);
                 (PipelineRunStatus::Completed, headline, level)
             }
         };
@@ -411,6 +415,23 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
     (
         "All clear, no new songs or downloads".to_string(),
         HeadlineLevel::Info,
+    )
+}
+
+/// Append the song failures to a headline that is not an error, and raise its level to warning.
+fn with_song_failures(
+    (headline, level): (String, HeadlineLevel),
+    song_failures: u64,
+) -> (String, HeadlineLevel) {
+    if song_failures == 0 || level == HeadlineLevel::Error {
+        return (headline, level);
+    }
+    (
+        format!(
+            "{headline}. {song_failures} song{} failed, check logs",
+            plural(song_failures)
+        ),
+        HeadlineLevel::Warning,
     )
 }
 
