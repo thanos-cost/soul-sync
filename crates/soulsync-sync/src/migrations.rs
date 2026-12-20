@@ -42,6 +42,9 @@ pub const SYNC_SCHEMA_V2: i64 = 2;
 /// Migration version that records which song last released a staged binding.
 pub const SYNC_SCHEMA_V3: i64 = 3;
 
+/// Migration version that records each album file's retry count and last failure time.
+pub const SYNC_SCHEMA_V4: i64 = 4;
+
 const SYNC_V1_SQL: &str = "
 CREATE TABLE sources (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -198,10 +201,23 @@ const SYNC_V3_SQL: &str = "
 ALTER TABLE staged_bindings ADD COLUMN released_by TEXT;
 ";
 
+/// Additive only: a column with a default and a nullable column, so every album file keeps its
+/// values and reads a retry count of 0 and no failure time.
+///
+/// `retry_count` is how many album file retries the file has used. `date_failed` is the time of
+/// the file's last failure, `NULL` unless the row is `failed`. The retry limit lives in
+/// [`crate::pacing::ALBUM_FILE_RETRIES`], not in the CHECK, so changing it needs no migration.
+const SYNC_V4_SQL: &str = "
+ALTER TABLE album_files ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0
+    CHECK (retry_count >= 0);
+ALTER TABLE album_files ADD COLUMN date_failed TEXT;
+";
+
 const SYNC_MIGRATION_STEPS: &[Migration] = &[
     Migration::sql(SYNC_SCHEMA_V1, SYNC_V1_SQL),
     Migration::sql(SYNC_SCHEMA_V2, SYNC_V2_SQL),
     Migration::sql(SYNC_SCHEMA_V3, SYNC_V3_SQL),
+    Migration::sql(SYNC_SCHEMA_V4, SYNC_V4_SQL),
 ];
 
 /// Ordered app database migrations owned by `soulsync-sync`.
@@ -254,7 +270,7 @@ mod tests {
                 Ok::<_, AppDbError>(version)
             })
             .expect("read sync schema version");
-        assert_eq!(sync_version, SYNC_SCHEMA_V3);
+        assert_eq!(sync_version, SYNC_SCHEMA_V4);
 
         let tables: BTreeSet<String> = db
             .read(|conn| {
@@ -504,7 +520,7 @@ mod tests {
             })
             .expect("read schema_migrations versions");
         assert_eq!(core_ver, expected_core_ver);
-        assert_eq!(sync_ver, SYNC_SCHEMA_V3);
+        assert_eq!(sync_ver, SYNC_SCHEMA_V4);
 
         db.transaction(|tx| {
             tx.execute(
@@ -585,7 +601,7 @@ mod tests {
                 Ok::<_, AppDbError>((ver, fid, fks))
             })
             .expect("read persisted rows after reopen");
-        assert_eq!(reopened_sync_ver, SYNC_SCHEMA_V3);
+        assert_eq!(reopened_sync_ver, SYNC_SCHEMA_V4);
         assert_eq!(persisted_file_id, 42);
         assert_eq!(reopened_fks, 0);
         reopened.close().expect("close reopened db");
@@ -656,7 +672,7 @@ mod tests {
             })
             .expect("verify upgraded scopes and preserved core settings");
         assert_eq!(core_ver, expected_core_ver);
-        assert_eq!(sync_ver, SYNC_SCHEMA_V3);
+        assert_eq!(sync_ver, SYNC_SCHEMA_V4);
         assert_eq!(dest_root, "/music/dest");
 
         // Link a new sync delivery record against the pre-existing core `files(file_id = 7)` row.
@@ -768,7 +784,7 @@ mod tests {
                 Ok::<_, AppDbError>((version, songs, album_file))
             })
             .expect("read upgraded rows");
-        assert_eq!(version, SYNC_SCHEMA_V3);
+        assert_eq!(version, SYNC_SCHEMA_V4);
         assert_eq!(
             songs,
             vec![
@@ -882,7 +898,7 @@ mod tests {
                 Ok::<_, AppDbError>((version, rows))
             })
             .expect("read upgraded rows");
-        assert_eq!(version, SYNC_SCHEMA_V3);
+        assert_eq!(version, SYNC_SCHEMA_V4);
         assert_eq!(
             rows,
             vec![
@@ -905,6 +921,137 @@ mod tests {
                     None
                 ),
             ]
+        );
+        upgraded.close().expect("close upgraded db");
+    }
+
+    /// A database at sync v3 holding a queued, a downloaded and a failed album file.
+    #[test]
+    fn a_v3_database_upgrades_to_v4_with_every_album_file_intact() {
+        const V3_ONLY: &[Migration] = &[
+            Migration::sql(SYNC_SCHEMA_V1, SYNC_V1_SQL),
+            Migration::sql(SYNC_SCHEMA_V2, SYNC_V2_SQL),
+            Migration::sql(SYNC_SCHEMA_V3, SYNC_V3_SQL),
+        ];
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("v3.db");
+        {
+            let v3 = AppDb::open(
+                &db_path,
+                &[core_migrations(), MigrationSet::new(SYNC_SCOPE, V3_ONLY)],
+            )
+            .expect("open at sync v3");
+            v3.transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO songs (source_id, source_type, search_mode, raw_title, artist, title,
+                         status, date_added, slsk_username)
+                     VALUES ('tf:cccccccccccc', 'textfile', 'album', 'E - F', 'E', 'F',
+                         'downloading', '2026-12-07T00:00:00Z', 'peer')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO album_files (source_id, slsk_username, filename, size, extension,
+                         status, date_queued, date_downloaded, local_path)
+                     VALUES ('tf:cccccccccccc', 'peer', '@@peer\\F\\01.flac', 101, 'flac',
+                         'queued', '2026-12-07T00:00:00Z', NULL, NULL),
+                            ('tf:cccccccccccc', 'peer', '@@peer\\F\\02.flac', 202, 'flac',
+                         'downloaded', '2026-12-07T00:00:01Z', '2026-12-07T01:00:00Z',
+                         '/staging/F/02.flac'),
+                            ('tf:cccccccccccc', 'peer', '@@peer\\F\\03.flac', 303, 'flac',
+                         'failed', '2026-12-07T00:00:02Z', NULL, NULL)",
+                    [],
+                )?;
+                Ok::<_, AppDbError>(())
+            })
+            .expect("seed v3 rows");
+            v3.close().expect("close v3 db");
+        }
+
+        let upgraded = AppDb::open(&db_path, &[core_migrations(), sync_migrations()])
+            .expect("upgrade to the latest sync version");
+        type AlbumFileRow = (
+            String,
+            String,
+            String,
+            i64,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            i64,
+            Option<String>,
+        );
+        let (version, rows): (i64, Vec<AlbumFileRow>) = upgraded
+            .read(|conn| {
+                let version = conn.query_row(
+                    "SELECT MAX(version) FROM schema_migrations WHERE scope = ?1",
+                    [SYNC_SCOPE],
+                    |row| row.get(0),
+                )?;
+                let mut stmt = conn.prepare(
+                    "SELECT source_id, slsk_username, filename, size, extension, status,
+                            date_queued, date_downloaded, local_path, retry_count, date_failed
+                     FROM album_files ORDER BY id",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                            row.get(9)?,
+                            row.get(10)?,
+                        ))
+                    })?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, AppDbError>((version, rows))
+            })
+            .expect("read upgraded rows");
+        assert_eq!(version, SYNC_SCHEMA_V4);
+        let row = |file: &str, size: i64, status: &str, queued: &str, done: Option<&str>| {
+            (
+                "tf:cccccccccccc".to_string(),
+                "peer".to_string(),
+                format!("@@peer\\F\\{file}"),
+                size,
+                "flac".to_string(),
+                status.to_string(),
+                queued.to_string(),
+                done.map(String::from),
+                done.map(|_| format!("/staging/F/{file}")),
+                0,
+                None,
+            )
+        };
+        assert_eq!(
+            rows,
+            vec![
+                row("01.flac", 101, "queued", "2026-12-07T00:00:00Z", None),
+                row(
+                    "02.flac",
+                    202,
+                    "downloaded",
+                    "2026-12-07T00:00:01Z",
+                    Some("2026-12-07T01:00:00Z")
+                ),
+                row("03.flac", 303, "failed", "2026-12-07T00:00:02Z", None),
+            ]
+        );
+
+        let negative_count = upgraded.transaction(|tx| {
+            tx.execute("UPDATE album_files SET retry_count = -1", [])?;
+            Ok::<_, AppDbError>(())
+        });
+        assert!(
+            negative_count.is_err(),
+            "a negative retry count must fail the CHECK constraint"
         );
         upgraded.close().expect("close upgraded db");
     }

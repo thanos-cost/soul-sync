@@ -172,6 +172,16 @@ pub const ABANDONED_STAGED_FILE_AGE: Duration = Duration::from_secs(7 * 24 * 60 
 /// back for the next run.
 pub const ABANDONED_DELETES_PER_RUN: usize = 20;
 
+// ---------------------------------------------------------------------------------------------
+// Album file retry (decided 2026-12-20).
+// ---------------------------------------------------------------------------------------------
+
+/// Album file retries one failed file gets from the same peer before its album resets.
+pub const ALBUM_FILE_RETRIES: u32 = 3;
+
+/// Wall clock time between an album file's last failure and its next album file retry.
+pub const ALBUM_FILE_RETRY_WAIT: Duration = Duration::from_secs(60 * 60);
+
 #[cfg(test)]
 mod tests {
     use super::*;

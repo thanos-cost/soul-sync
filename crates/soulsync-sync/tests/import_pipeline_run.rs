@@ -15,7 +15,7 @@ use soulsync_sync::delivery::{DeliveryDeps, DeliveryService, FakeRescanTrigger};
 use soulsync_sync::events::FakeSyncEventObserver;
 use soulsync_sync::importer::fixture::{FixtureSong, FixtureSource, LegacyFixture};
 use soulsync_sync::importer::run_import;
-use soulsync_sync::migrations::{SYNC_SCHEMA_V3, SYNC_SCOPE};
+use soulsync_sync::migrations::{SYNC_SCHEMA_V4, SYNC_SCOPE};
 use soulsync_sync::pacing;
 use soulsync_sync::slskd::{InMemorySlskd, SearchGate};
 use soulsync_sync::songs::{
@@ -384,12 +384,12 @@ fn every_status_imported() -> EveryStatus {
 }
 
 #[tokio::test]
-async fn the_importer_writes_no_binding_and_no_size_and_the_app_database_is_at_sync_schema_v3() {
+async fn the_importer_writes_no_binding_and_no_size_and_the_app_database_is_at_sync_schema_v4() {
     let imported = every_status_imported();
     let engine = Engine::open(&imported.fixture, &imported.incomplete);
 
     // The engine's own migrations ran when it opened the data folder.
-    assert_eq!(engine.sync_schema_version(), SYNC_SCHEMA_V3);
+    assert_eq!(engine.sync_schema_version(), SYNC_SCHEMA_V4);
     assert_eq!(engine.binding_paths(), Vec::<String>::new());
     assert_eq!(engine.songs_with_a_size(), Vec::<String>::new());
 

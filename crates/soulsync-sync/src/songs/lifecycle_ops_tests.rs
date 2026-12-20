@@ -21,6 +21,7 @@ use soulsync_core::library_db::SeenFile;
 use soulsync_core::settings::SettingsStore;
 use soulsync_core::track_id::{compute_folder_id, compute_track_id};
 
+use crate::clock::FakeClock;
 use crate::migrations::sync_migrations;
 use crate::pipeline::{HeadlineLevel, PipelineRunOutcome, PipelineRunStatus, RunTrigger};
 use crate::slskd::{PeerUsername, RemotePath};
@@ -50,6 +51,24 @@ fn env_on(db: Arc<AppDb>) -> Env {
         store,
         lifecycle,
     }
+}
+
+/// An in-memory env whose lifecycle stamps times from a [`FakeClock`] that starts at
+/// 2026-12-19 13:00:00 UTC.
+fn env_with_clock() -> (Env, FakeClock) {
+    let clock = FakeClock::new(Utc.with_ymd_and_hms(2026, 12, 19, 13, 0, 0).unwrap());
+    let db =
+        Arc::new(AppDb::open_in_memory(&[core_migrations(), sync_migrations()]).expect("open db"));
+    let store = SongStore::new(Arc::clone(&db));
+    let lifecycle = SongLifecycle::with_clock(store.clone(), Arc::new(clock.clone()));
+    (
+        Env {
+            db,
+            store,
+            lifecycle,
+        },
+        clock,
+    )
 }
 
 fn seed_source(db: &AppDb, id: i64, folder: &str, enabled: bool) -> SourcePk {
@@ -250,7 +269,7 @@ fn status_of(env: &Env, sid: &SongId) -> SongStatus {
 #[test]
 fn album_file_transitions_allow_only_listed_source_states_and_change_nothing_otherwise() {
     for from in AlbumFileStatus::ALL {
-        for to in [AlbumFileStatus::Downloaded, AlbumFileStatus::Failed] {
+        for to in AlbumFileStatus::ALL {
             let env = env_in_memory();
             let src = seed_source(&env.db, 1, "Albums", true);
             let sid = downloading_album(&env, "dc:album1", &[src]);
@@ -269,7 +288,8 @@ fn album_file_transitions_allow_only_listed_source_states_and_change_nothing_oth
             let before = env.store.get_album_files(&sid).expect("before");
             let result = match to {
                 AlbumFileStatus::Downloaded => env.lifecycle.mark_album_file_downloaded(id, None),
-                _ => env.lifecycle.mark_album_file_failed(id),
+                AlbumFileStatus::Failed => env.lifecycle.mark_album_file_failed(id),
+                AlbumFileStatus::Queued => env.lifecycle.retry_album_file(id).map(|_| ()),
             };
             let after = env.store.get_album_files(&sid).expect("after");
             if is_allowed_album_file_transition(from, to) {
@@ -334,6 +354,196 @@ fn album_file_downloaded_retry_keeps_first_timestamp_and_fills_missing_local_pat
             .mark_album_file_downloaded(AlbumFileId::new(9999).expect("id"), None),
         Err(SongError::AlbumFileNotFound(_))
     ));
+}
+
+fn album_file(env: &Env, sid: &SongId, id: AlbumFileId) -> AlbumFileRecord {
+    env.store
+        .get_album_files(sid)
+        .expect("album files")
+        .into_iter()
+        .find(|row| row.id == id)
+        .expect("album file present")
+}
+
+#[test]
+fn a_failed_album_file_records_its_failure_time_and_a_repeated_call_keeps_it() {
+    let (env, clock) = env_with_clock();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    assert_eq!(album_file(&env, &sid, id).date_failed, None);
+
+    clock.advance(Duration::from_secs(21 * 60 + 35));
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    clock.advance(Duration::from_secs(10));
+    env.lifecycle.mark_album_file_failed(id).expect("repeat");
+
+    let row = album_file(&env, &sid, id);
+    assert_eq!(row.status, AlbumFileStatus::Failed);
+    assert_eq!(row.date_failed.as_deref(), Some("2026-12-19T13:21:35Z"));
+    assert_eq!(row.retry_count, 0);
+}
+
+#[test]
+fn an_album_file_retry_requeues_the_file_counts_it_and_clears_the_failure_time() {
+    let (env, clock) = env_with_clock();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    let before = album_file(&env, &sid, id);
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+
+    clock.advance(Duration::from_secs(60 * 60));
+    assert_eq!(env.lifecycle.retry_album_file(id).expect("retry"), 1);
+
+    let row = album_file(&env, &sid, id);
+    assert_eq!(row.status, AlbumFileStatus::Queued);
+    assert_eq!(row.retry_count, 1);
+    assert_eq!(row.date_failed, None);
+    assert_eq!(row.date_queued, "2026-12-19T14:00:00Z");
+    assert_eq!(
+        (&row.slsk_username, &row.filename, row.size),
+        (&before.slsk_username, &before.filename, before.size)
+    );
+    assert_eq!(status_of(&env, &sid), SongStatus::Downloading);
+
+    // The requeued file can fail again, and its next failure time is recorded.
+    clock.advance(Duration::from_secs(5 * 60));
+    env.lifecycle
+        .mark_album_file_failed(id)
+        .expect("fail again");
+    let row = album_file(&env, &sid, id);
+    assert_eq!(row.date_failed.as_deref(), Some("2026-12-19T14:05:00Z"));
+    assert_eq!(row.retry_count, 1);
+}
+
+#[test]
+fn a_refused_album_file_retry_counts_it_and_records_a_new_failure_time() {
+    let (env, clock) = env_with_clock();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    let queued_at = album_file(&env, &sid, id).date_queued;
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+
+    clock.advance(Duration::from_secs(60 * 60));
+    assert_eq!(
+        env.lifecycle
+            .refuse_album_file_retry(id)
+            .expect("refused retry"),
+        1
+    );
+
+    let row = album_file(&env, &sid, id);
+    assert_eq!(row.status, AlbumFileStatus::Failed);
+    assert_eq!(row.retry_count, 1);
+    assert_eq!(row.date_failed.as_deref(), Some("2026-12-19T14:00:00Z"));
+    assert_eq!(row.date_queued, queued_at);
+
+    // A file that is not failed has no retry to refuse.
+    let queued = env.store.get_album_files(&sid).expect("rows")[1].id;
+    let before = env.store.get_album_files(&sid).expect("before");
+    assert!(matches!(
+        env.lifecycle.refuse_album_file_retry(queued),
+        Err(SongError::InvalidAlbumFileTransition {
+            from: AlbumFileStatus::Queued,
+            ..
+        })
+    ));
+    assert_eq!(env.store.get_album_files(&sid).expect("after"), before);
+}
+
+#[test]
+fn an_album_file_gets_no_fourth_retry_of_either_kind() {
+    let (env, clock) = env_with_clock();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    let hour = Duration::from_secs(60 * 60);
+
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    clock.advance(hour);
+    assert_eq!(env.lifecycle.retry_album_file(id).expect("retry 1"), 1);
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    clock.advance(hour);
+    assert_eq!(
+        env.lifecycle
+            .refuse_album_file_retry(id)
+            .expect("refused retry 2"),
+        2
+    );
+    clock.advance(hour);
+    assert_eq!(env.lifecycle.retry_album_file(id).expect("retry 3"), 3);
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    assert_eq!(
+        album_file(&env, &sid, id).retry(),
+        Some(AlbumFileRetry::UsedUp)
+    );
+
+    clock.advance(hour);
+    let before = env.store.get_album_files(&sid).expect("before");
+    assert!(matches!(
+        env.lifecycle.retry_album_file(id),
+        Err(SongError::AlbumFileRetriesUsedUp(refused)) if refused == id
+    ));
+    assert!(matches!(
+        env.lifecycle.refuse_album_file_retry(id),
+        Err(SongError::AlbumFileRetriesUsedUp(refused)) if refused == id
+    ));
+    assert_eq!(env.store.get_album_files(&sid).expect("after"), before);
+}
+
+#[test]
+fn a_manual_folder_enqueue_starts_the_album_file_retries_again() {
+    let (env, clock) = env_with_clock();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    clock.advance(Duration::from_secs(60 * 60));
+    env.lifecycle.retry_album_file(id).expect("retry");
+    env.lifecycle
+        .mark_album_file_failed(id)
+        .expect("fail again");
+
+    env.lifecycle
+        .enqueue_manual_folder(
+            &sid,
+            &ManualEnqueueFolder {
+                username: PeerUsername::new("other").expect("peer"),
+                files: album_files(&["01.flac", "02.flac", "03.flac"]),
+            },
+        )
+        .expect("manual folder enqueue");
+
+    let rows = env.store.get_album_files(&sid).expect("rows");
+    assert_eq!(rows.len(), 3);
+    for row in rows {
+        assert_eq!(row.status, AlbumFileStatus::Queued);
+        assert_eq!((row.retry_count, row.date_failed), (0, None));
+    }
+}
+
+#[test]
+fn the_generic_album_file_transition_refuses_queued_as_a_target() {
+    let env = env_in_memory();
+    let src = seed_source(&env.db, 1, "Albums", true);
+    let sid = downloading_album(&env, "dc:album1", &[src]);
+    let id = env.store.get_album_files(&sid).expect("rows")[0].id;
+    env.lifecycle.mark_album_file_failed(id).expect("fail");
+    let before = env.store.get_album_files(&sid).expect("before");
+
+    assert!(matches!(
+        env.store.transition_album_file_status(
+            id,
+            AlbumFileStatus::Queued,
+            None,
+            None,
+            "2026-12-19T14:00:00Z",
+        ),
+        Err(SongError::InvalidInput(_))
+    ));
+    assert_eq!(env.store.get_album_files(&sid).expect("after"), before);
 }
 
 #[test]

@@ -25,6 +25,7 @@ use soulsync_core::track_id::{compute_folder_id, compute_track_id};
 use tracing::warn;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::pacing::ALBUM_FILE_RETRIES;
 use crate::pipeline::{HeadlineLevel, PipelineRunOutcome, PipelineRunStatus};
 use crate::slskd::{PeerUsername, RemotePath};
 use crate::status::EngineRunCounts;
@@ -459,6 +460,13 @@ fn i64_to_u64(value: i64, column: &'static str) -> Result<u64, SongError> {
     })
 }
 
+fn album_file_retry_count(value: i64) -> Result<u32, SongError> {
+    u32::try_from(value).map_err(|_| SongError::CorruptData {
+        column: "album_files.retry_count",
+        detail: format!("{value} is not a retry count"),
+    })
+}
+
 fn u64_to_i64(value: u64, field: &'static str) -> Result<i64, SongError> {
     i64::try_from(value)
         .map_err(|_| SongError::InvalidInput(format!("{field} exceeds SQLite i64 range: {value}")))
@@ -524,6 +532,8 @@ struct RawAlbumFileRow {
     date_queued: String,
     date_downloaded: Option<String>,
     local_path: Option<String>,
+    retry_count: i64,
+    date_failed: Option<String>,
 }
 
 impl RawAlbumFileRow {
@@ -539,6 +549,8 @@ impl RawAlbumFileRow {
             date_queued: row.get(7)?,
             date_downloaded: row.get(8)?,
             local_path: row.get(9)?,
+            retry_count: row.get(10)?,
+            date_failed: row.get(11)?,
         })
     }
 
@@ -562,6 +574,8 @@ impl RawAlbumFileRow {
             date_queued: self.date_queued,
             date_downloaded: self.date_downloaded,
             local_path: self.local_path,
+            retry_count: album_file_retry_count(self.retry_count)?,
+            date_failed: self.date_failed,
         })
     }
 }
@@ -1070,6 +1084,32 @@ fn read_album_file_status_tx(
         return Err(SongError::AlbumFileNotFound(album_file_id));
     };
     AlbumFileStatus::parse(&status_raw)
+}
+
+/// Check that an album file retry toward `to` may run on `album_file_id`: the row is `failed` and
+/// has a retry left. Returns the row's current retry count.
+fn check_album_file_retry_tx(
+    tx: &Transaction<'_>,
+    album_file_id: AlbumFileId,
+    to: AlbumFileStatus,
+) -> Result<u32, SongError> {
+    let row: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT status, retry_count FROM album_files WHERE id = ?1",
+            [album_file_id.get()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((status_raw, retry_count)) = row else {
+        return Err(SongError::AlbumFileNotFound(album_file_id));
+    };
+    let current = AlbumFileStatus::parse(&status_raw)?;
+    check_album_file_transition(album_file_id, current, to, &[AlbumFileStatus::Failed])?;
+    let retry_count = album_file_retry_count(retry_count)?;
+    if retry_count >= ALBUM_FILE_RETRIES {
+        return Err(SongError::AlbumFileRetriesUsedUp(album_file_id));
+    }
+    Ok(retry_count)
 }
 
 fn check_album_file_transition(
@@ -2645,7 +2685,8 @@ impl SongStore {
         self.db.read(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, source_id, slsk_username, filename, size, extension,
-                        status, date_queued, date_downloaded, local_path
+                        status, date_queued, date_downloaded, local_path, retry_count,
+                        date_failed
                  FROM album_files
                  WHERE source_id = ?1
                  ORDER BY id ASC",
@@ -4221,7 +4262,8 @@ impl SongStore {
             AlbumFileStatus::Failed => &[AlbumFileStatus::Queued, AlbumFileStatus::Failed],
             AlbumFileStatus::Queued => {
                 return Err(SongError::InvalidInput(
-                    "album files enter `queued` only when inserted".to_string(),
+                    "album files enter `queued` on insert or through an album file retry"
+                        .to_string(),
                 ));
             }
         };
@@ -4258,15 +4300,61 @@ impl SongStore {
                 }
                 (AlbumFileStatus::Queued, AlbumFileStatus::Failed) => {
                     tx.execute(
-                        "UPDATE album_files SET status = 'failed' WHERE id = ?1",
-                        [album_file_id.get()],
+                        "UPDATE album_files SET status = 'failed', date_failed = ?1 WHERE id = ?2",
+                        params![now.as_str(), album_file_id.get()],
                     )?;
                 }
-                // `Failed -> Failed` is a retry and writes nothing; the checks above refuse
-                // every other pair.
+                // `Failed -> Failed` is a retry and writes nothing, so the first `date_failed`
+                // stays; the checks above refuse every other pair.
                 _ => {}
             }
             Ok(())
+        })
+    }
+
+    /// Album file retry enqueued: `Failed -> Queued`, adding 1 to `retry_count`, clearing
+    /// `date_failed` and setting `date_queued` to `now`. Returns the new retry count.
+    pub(super) fn transition_retry_album_file(
+        &self,
+        album_file_id: AlbumFileId,
+        now: &str,
+    ) -> Result<u32, SongError> {
+        let now = now.to_string();
+        self.db.transaction(|tx| {
+            let retry_count =
+                check_album_file_retry_tx(tx, album_file_id, AlbumFileStatus::Queued)?;
+            tx.execute(
+                "UPDATE album_files
+                 SET status = 'queued',
+                     retry_count = retry_count + 1,
+                     date_failed = NULL,
+                     date_queued = ?1
+                 WHERE id = ?2",
+                params![now.as_str(), album_file_id.get()],
+            )?;
+            Ok(retry_count + 1)
+        })
+    }
+
+    /// Album file retry refused: `Failed -> Failed`, adding 1 to `retry_count` and setting
+    /// `date_failed` to `now`. Returns the new retry count.
+    pub(super) fn transition_refuse_album_file_retry(
+        &self,
+        album_file_id: AlbumFileId,
+        now: &str,
+    ) -> Result<u32, SongError> {
+        let now = now.to_string();
+        self.db.transaction(|tx| {
+            let retry_count =
+                check_album_file_retry_tx(tx, album_file_id, AlbumFileStatus::Failed)?;
+            tx.execute(
+                "UPDATE album_files
+                 SET retry_count = retry_count + 1,
+                     date_failed = ?1
+                 WHERE id = ?2",
+                params![now.as_str(), album_file_id.get()],
+            )?;
+            Ok(retry_count + 1)
         })
     }
 

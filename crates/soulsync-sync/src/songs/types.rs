@@ -4,6 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::num::NonZeroU64;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use soulsync_core::app_db::AppDbError;
 use soulsync_core::library_db::{LibraryDbError, SeenFile};
@@ -494,6 +495,24 @@ pub struct AlbumFileRecord {
     pub date_queued: String,
     pub date_downloaded: Option<String>,
     pub local_path: Option<String>,
+    /// Album file retries this file has used, from 0 to [`crate::pacing::ALBUM_FILE_RETRIES`].
+    pub retry_count: u32,
+    /// Time of the file's last failure, `None` unless the row is `failed`. A row that failed
+    /// before sync schema v4 has none.
+    pub date_failed: Option<String>,
+}
+
+/// What may happen next to a `failed` album file, from [`AlbumFileRecord::retry`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlbumFileRetry {
+    /// Album file retry `number` of [`crate::pacing::ALBUM_FILE_RETRIES`] may start from
+    /// `not_before` on.
+    Scheduled {
+        number: u32,
+        not_before: DateTime<Utc>,
+    },
+    /// The file has used every album file retry, so its album resets.
+    UsedUp,
 }
 
 /// Row from `delivered_album_files` (Phase 5 file-ID album delivery records).
@@ -1018,6 +1037,9 @@ pub enum SongError {
         from: AlbumFileStatus,
         to: AlbumFileStatus,
     },
+    /// The `album_files` row used every album file retry, so it gets no other. Nothing was
+    /// changed.
+    AlbumFileRetriesUsedUp(AlbumFileId),
     /// A track operation was asked of an album song, or the other way round.
     SearchModeMismatch {
         song_id: SongId,
@@ -1124,6 +1146,9 @@ impl fmt::Display for SongError {
                 f,
                 "invalid album file transition for {album_file_id}: {from} to {to}"
             ),
+            Self::AlbumFileRetriesUsedUp(id) => {
+                write!(f, "album file {id} has used every album file retry")
+            }
             Self::SearchModeMismatch {
                 song_id,
                 expected,
@@ -1182,6 +1207,7 @@ impl Error for SongError {
             | Self::CorruptData { .. }
             | Self::InvalidInput(_)
             | Self::InvalidAlbumFileTransition { .. }
+            | Self::AlbumFileRetriesUsedUp(_)
             | Self::SearchModeMismatch { .. }
             | Self::WrongSongStatus { .. }
             | Self::AlbumFilesAlreadySet(_)
