@@ -148,14 +148,12 @@ impl<'a> Searcher<'a> {
                 );
                 break;
             }
-            if retried {
-                match self.still_upgradeable(&song) {
-                    Ok(true) => {}
-                    Ok(false) => continue,
-                    Err(err) => {
-                        self.error(&mut report, CONTEXT, &err);
-                        break;
-                    }
+            match self.still_upgradeable(&song) {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(err) => {
+                    self.error(&mut report, CONTEXT, &err);
+                    break;
                 }
             }
             let failure = match self.search_rounds(&song, is_lossless).await {
@@ -676,11 +674,12 @@ impl<'a> Searcher<'a> {
             return FailureKind::Song;
         }
         let checked = tokio::select! {
-            result = self.deps.slskd.ensure_ready() => result,
+            biased;
             () = self.cancel.cancelled() => {
                 report.interrupted = true;
                 return FailureKind::Interrupted;
             }
+            result = self.deps.slskd.ensure_ready() => result,
         };
         if checked.is_ok() {
             FailureKind::Song

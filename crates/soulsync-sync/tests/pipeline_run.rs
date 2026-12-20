@@ -3625,6 +3625,45 @@ async fn an_mp3_removed_during_a_mid_run_login_wait_is_not_searched_again_for_an
     );
 }
 
+#[tokio::test]
+async fn an_upgrade_candidate_removed_while_another_waits_for_login_is_not_searched() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC), &line(APHEX)])
+        .await;
+    h.offer_tracks(&[BOC, APHEX]);
+    h.run().await;
+    h.finish_transfers();
+    h.run().await;
+    h.offer_tracks(&[
+        (BOC.0, BOC.1, BOC.2, "flac"),
+        (APHEX.0, APHEX.1, APHEX.2, "flac"),
+    ]);
+    let candidates = h.store.get_upgradeable_mp3s(0).expect("candidates");
+    assert_eq!(candidates.len(), 2);
+    let waiting = candidates[0].source_id.clone();
+    let removed = candidates[1].source_id.clone();
+    let searches_before = h.slskd.call_count(SlskdCall::StartSearch);
+    log_out_at_first_search(&h, Some(Duration::from_secs(30)));
+    remove_on_downloads_page_after(&h, removed.clone(), Duration::from_secs(20));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_ne!(outcome.level, HeadlineLevel::Error, "{}", outcome.headline);
+    assert!(
+        lines_with(&lines, "pipeline run error").is_empty(),
+        "{lines:#?}"
+    );
+    let removed_row = h.store.get_song(&removed).expect("song").expect("row");
+    assert_eq!(removed_row.status, SongStatus::Removed);
+    let waiting_row = h.store.get_song(&waiting).expect("song").expect("row");
+    assert_eq!(waiting_row.status, SongStatus::UpgradeQueued);
+    assert_eq!(
+        h.slskd.call_count(SlskdCall::StartSearch),
+        searches_before + 2,
+        "{lines:#?}"
+    );
+}
+
 fn log_out_at_first_enqueue(h: &Harness, back_after: Duration, refusal: Option<SlskdError>) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
