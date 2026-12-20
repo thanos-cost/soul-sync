@@ -393,7 +393,7 @@ pub(super) async fn wait_for_login(
                     target: LOG_TARGET,
                     run_id,
                     cause = %cause,
-                    "run waits for slskd to log in before searching"
+                    "run waits for slskd to log in"
                 );
                 if let Some(mut waiting) = shown_run(deps) {
                     waiting.stage = PipelineStage::WaitingForLogin.display_text().to_string();
@@ -416,7 +416,7 @@ pub(super) async fn wait_for_login(
             target: LOG_TARGET,
             run_id,
             limit_secs = pacing.login_wait_limit.as_secs(),
-            "slskd did not log in within the login wait limit, run skips its searches"
+            "slskd did not log in within the login wait limit, run skips the rest of its searches"
         ),
         _ => {}
     }

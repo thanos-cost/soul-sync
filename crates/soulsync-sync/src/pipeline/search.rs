@@ -59,6 +59,13 @@ enum RoundsOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FailureKind {
+    Song,
+    LoginLost,
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AfterFailure {
     Count,
     Retry,
@@ -141,6 +148,16 @@ impl<'a> Searcher<'a> {
                 );
                 break;
             }
+            if retried {
+                match self.still_upgradeable(&song) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(err) => {
+                        self.error(&mut report, CONTEXT, &err);
+                        break;
+                    }
+                }
+            }
             let failure = match self.search_rounds(&song, is_lossless).await {
                 RoundsOutcome::Interrupted => {
                     report.interrupted = true;
@@ -190,10 +207,8 @@ impl<'a> Searcher<'a> {
                     }
                 }
             };
-            match self
-                .after_failure(&mut report, retried, &song, &failure)
-                .await
-            {
+            let kind = self.classify_failure(&mut report, retried).await;
+            match self.after_failure(&mut report, kind, &song, &failure).await {
                 AfterFailure::Count => {}
                 AfterFailure::Retry => {
                     songs.push_front(song);
@@ -311,12 +326,13 @@ impl<'a> Searcher<'a> {
                     }
                 }
             };
+            let kind = self.classify_failure(&mut report, retried).await;
             let failed = SongFailure {
                 context: CONTEXT,
                 song: &song,
                 snapshot: &snapshot,
                 err: &failure,
-                retried,
+                kind,
             };
             match self.song_failure(&mut report, &mut breaker, failed).await {
                 AfterFailure::Count => {}
@@ -480,39 +496,47 @@ impl<'a> Searcher<'a> {
                         Call::Done(Err(err))
                             if err.is_unavailable() || matches!(err, SlskdError::Cancelled) =>
                         {
-                            Some(err)
+                            Some((err, self.classify_failure(&mut report, retried).await))
                         }
                         Call::Done(Err(err)) => {
-                            // The legacy setup resets the album for a later attempt when the
-                            // enqueue fails while slskd is up (`enqueue_album_folder` False).
-                            tracing::warn!(
-                                target: LOG_TARGET,
-                                run_id = self.run_id,
-                                song_id = %album.source_id,
-                                peer = %folder.username,
-                                cause = %err,
-                                "album enqueue failed; album goes back to new"
-                            );
-                            report.song_failures += 1;
-                            if let Err(err) =
-                                self.deps.lifecycle.defer_search_to_new(&album.source_id)
-                            {
-                                self.error(&mut report, CONTEXT, &err);
-                                break;
+                            match self.classify_failure(&mut report, retried).await {
+                                FailureKind::Song => {
+                                    // The legacy setup resets the album for a later attempt
+                                    // when the enqueue fails while slskd is up
+                                    // (`enqueue_album_folder` False).
+                                    tracing::warn!(
+                                        target: LOG_TARGET,
+                                        run_id = self.run_id,
+                                        song_id = %album.source_id,
+                                        peer = %folder.username,
+                                        cause = %err,
+                                        "album enqueue failed; album goes back to new"
+                                    );
+                                    report.song_failures += 1;
+                                    if let Err(err) =
+                                        self.deps.lifecycle.defer_search_to_new(&album.source_id)
+                                    {
+                                        self.error(&mut report, CONTEXT, &err);
+                                        break;
+                                    }
+                                    None
+                                }
+                                kind => Some((err, kind)),
                             }
-                            None
                         }
                     }
                 }
-                Err(SearchStrategyError::Slskd(err)) => Some(err),
+                Err(SearchStrategyError::Slskd(err)) => {
+                    Some((err, self.classify_failure(&mut report, retried).await))
+                }
             };
-            if let Some(err) = failure {
+            if let Some((err, kind)) = failure {
                 let failed = SongFailure {
                     context: CONTEXT,
                     song: album,
                     snapshot: &snapshot,
                     err: &err,
-                    retried,
+                    kind,
                 };
                 match self.song_failure(&mut report, &mut breaker, failed).await {
                     AfterFailure::Count => {}
@@ -628,18 +652,18 @@ impl<'a> Searcher<'a> {
         breaker: &mut Breaker,
         failed: SongFailure<'_>,
     ) -> AfterFailure {
-        let after = self
-            .after_failure(report, failed.retried, failed.song, failed.err)
-            .await;
-        if after == AfterFailure::Count {
-            self.slskd_error(report, failed.context, failed.song, failed.err);
-        }
         self.restore(
             report,
             failed.context,
             &failed.song.source_id,
             failed.snapshot,
         );
+        let after = self
+            .after_failure(report, failed.kind, failed.song, failed.err)
+            .await;
+        if after == AfterFailure::Count {
+            self.slskd_error(report, failed.context, failed.song, failed.err);
+        }
         if after == AfterFailure::Count && breaker.failure() {
             self.breaker_tripped(report, failed.context);
             return AfterFailure::Stop;
@@ -647,32 +671,42 @@ impl<'a> Searcher<'a> {
         after
     }
 
-    async fn after_failure(
-        &self,
-        report: &mut LoopReport,
-        retried: bool,
-        song: &SongRecord,
-        err: &SlskdError,
-    ) -> AfterFailure {
+    async fn classify_failure(&self, report: &mut LoopReport, retried: bool) -> FailureKind {
         if retried {
-            return AfterFailure::Count;
+            return FailureKind::Song;
         }
         let checked = tokio::select! {
             result = self.deps.slskd.ensure_ready() => result,
             () = self.cancel.cancelled() => {
                 report.interrupted = true;
-                return AfterFailure::Stop;
+                return FailureKind::Interrupted;
             }
         };
         if checked.is_ok() {
-            return AfterFailure::Count;
+            FailureKind::Song
+        } else {
+            FailureKind::LoginLost
+        }
+    }
+
+    async fn after_failure(
+        &self,
+        report: &mut LoopReport,
+        kind: FailureKind,
+        song: &SongRecord,
+        err: &SlskdError,
+    ) -> AfterFailure {
+        match kind {
+            FailureKind::Song => return AfterFailure::Count,
+            FailureKind::Interrupted => return AfterFailure::Stop,
+            FailureKind::LoginLost => {}
         }
         tracing::info!(
             target: LOG_TARGET,
             run_id = self.run_id,
             song_id = %song.source_id,
             cause = %err,
-            "slskd lost its login during a search; song is tried again after the login wait"
+            "slskd lost its login during a song's search or enqueue; run waits for the login and does not count the failure"
         );
         let shown = shown_run(self.deps);
         match wait_for_login(self.deps, self.cancel, self.run_id).await {
@@ -842,6 +876,25 @@ impl<'a> Searcher<'a> {
         }
     }
 
+    fn still_upgradeable(&self, song: &SongRecord) -> Result<bool, SongError> {
+        let upgradeable = self
+            .deps
+            .lifecycle
+            .store()
+            .get_upgradeable_mp3s(self.deps.pacing.upgrade_check_cooldown_days)?
+            .iter()
+            .any(|candidate| candidate.source_id == song.source_id);
+        if !upgradeable {
+            tracing::warn!(
+                target: LOG_TARGET,
+                run_id = self.run_id,
+                song_id = %song.source_id,
+                "song skipped: it is no longer an upgrade candidate"
+            );
+        }
+        Ok(upgradeable)
+    }
+
     /// `Searching -> New` with the attempt count and last search date from before the search.
     fn restore(
         &self,
@@ -903,7 +956,7 @@ struct SongFailure<'a> {
     song: &'a SongRecord,
     snapshot: &'a PreSearchSnapshot,
     err: &'a SlskdError,
-    retried: bool,
+    kind: FailureKind,
 }
 
 struct RestoreFailed<'a> {
