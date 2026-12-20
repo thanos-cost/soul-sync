@@ -298,7 +298,7 @@ One pass of the sync engine over every enabled source: sync sources, the login w
 _Avoid_: job, sync job
 
 **Login wait**:
-The wait until slskd reports logged in on two checks in a row, 5 s apart. Every pipeline run waits this way after its source sync, for at most 3 minutes, and a run still waiting then skips its searches and its transfer poll. The scheduler waits the same way after a wake, a resume or a launch that owes a catch-up run.
+The wait until slskd reports logged in on two checks in a row, 5 s apart. Every pipeline run waits this way after its source sync, and again when a search, browse or enqueue fails while slskd is logged out, then tries that song once more. Each wait lasts at most 3 minutes, and a run still waiting then skips the rest of its searches and its transfer poll. The scheduler waits the same way after a wake, a resume or a launch that owes a catch-up run.
 
 **Catch-up run**:
 The one pipeline run that stands in for the scheduled times missed while the Mac slept, the engine was paused or the app was closed. It starts after the wake, resume or launch, once slskd has reported logged in on two checks a few seconds apart.

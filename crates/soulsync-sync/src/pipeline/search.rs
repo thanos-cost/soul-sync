@@ -7,6 +7,7 @@
 //! [`super::PipelinePacingConfig`]. Song state changes go through `SongLifecycle` in short calls;
 //! no `AppDb` lock is held across a search, a browse or an enqueue (rule 3).
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -26,7 +27,9 @@ use crate::songs::{
     NewAlbumFile, PreSearchSnapshot, QueueTrackSelection, SongError, SongId, SongRecord,
 };
 
-use super::run::{clock_text, delivered_count, to_u64, Flow};
+use super::run::{
+    clock_text, delivered_count, show_run, shown_run, to_u64, wait_for_login, Flow, Login,
+};
 use super::{poll_and_deliver_step, PipelineDeps, PipelineError};
 
 const LOG_TARGET: &str = "soulsync_sync::pipeline";
@@ -44,6 +47,7 @@ pub(super) struct LoopReport {
     pub errors: bool,
     /// `true` when the run's `CancelToken` stopped the loop.
     pub interrupted: bool,
+    pub searches_skipped: bool,
 }
 
 /// How the query rounds for one track ended.
@@ -52,6 +56,13 @@ enum RoundsOutcome {
     NotFound { any_responses: bool },
     Interrupted,
     Failed(SlskdError),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterFailure {
+    Count,
+    Retry,
+    Stop,
 }
 
 /// How one slskd call raced against the run's `CancelToken`.
@@ -111,7 +122,10 @@ impl<'a> Searcher<'a> {
         }
 
         let mut breaker = Breaker::new(self.deps.pacing.circuit_breaker_consecutive_errors);
-        for song in songs {
+        let mut songs = VecDeque::from(songs);
+        let mut retry_next = false;
+        while let Some(song) = songs.pop_front() {
+            let retried = std::mem::take(&mut retry_next);
             if self.cancel.is_cancelled() {
                 report.interrupted = true;
                 break;
@@ -176,6 +190,18 @@ impl<'a> Searcher<'a> {
                     }
                 }
             };
+            match self
+                .after_failure(&mut report, retried, &song, &failure)
+                .await
+            {
+                AfterFailure::Count => {}
+                AfterFailure::Retry => {
+                    songs.push_front(song);
+                    retry_next = true;
+                    continue;
+                }
+                AfterFailure::Stop => break,
+            }
             self.slskd_error(&mut report, CONTEXT, &song, &failure);
             if breaker.failure() {
                 self.breaker_tripped(&mut report, CONTEXT);
@@ -207,7 +233,11 @@ impl<'a> Searcher<'a> {
 
         let mut breaker = Breaker::new(self.deps.pacing.circuit_breaker_consecutive_errors);
         let mut cap_deferred = 0u64;
-        for song in songs {
+        let mut songs = VecDeque::from(songs);
+        let mut retry_next = false;
+        while let Some(song) = songs.pop_front() {
+            let retried = std::mem::take(&mut retry_next);
+            let searched_before = report.searched;
             if self.cancel.is_cancelled() {
                 report.interrupted = true;
                 break;
@@ -281,11 +311,21 @@ impl<'a> Searcher<'a> {
                     }
                 }
             };
-            self.slskd_error(&mut report, CONTEXT, &song, &failure);
-            self.restore(&mut report, CONTEXT, &song.source_id, &snapshot);
-            if breaker.failure() {
-                self.breaker_tripped(&mut report, CONTEXT);
-                break;
+            let failed = SongFailure {
+                context: CONTEXT,
+                song: &song,
+                snapshot: &snapshot,
+                err: &failure,
+                retried,
+            };
+            match self.song_failure(&mut report, &mut breaker, failed).await {
+                AfterFailure::Count => {}
+                AfterFailure::Retry => {
+                    report.searched = searched_before;
+                    songs.push_front(song);
+                    retry_next = true;
+                }
+                AfterFailure::Stop => break,
             }
         }
         if cap_deferred > 0 {
@@ -319,7 +359,11 @@ impl<'a> Searcher<'a> {
 
         let pacing = self.deps.pacing;
         let mut breaker = Breaker::new(pacing.circuit_breaker_consecutive_errors);
-        for (index, album) in albums.iter().enumerate() {
+        let mut queue: VecDeque<_> = albums.iter().enumerate().collect();
+        let mut retry_next = false;
+        while let Some((index, album)) = queue.pop_front() {
+            let retried = std::mem::take(&mut retry_next);
+            let searched_before = report.searched;
             if self.cancel.is_cancelled() {
                 report.interrupted = true;
                 break;
@@ -362,7 +406,7 @@ impl<'a> Searcher<'a> {
                     break;
                 }
             };
-            match searched {
+            let failure = match searched {
                 Ok(None) => {
                     breaker.success();
                     report.searched += 1;
@@ -427,6 +471,7 @@ impl<'a> Searcher<'a> {
                                         "album queued"
                                     );
                                     report.queued += 1;
+                                    None
                                 }
                                 Err(err) => {
                                     self.error(&mut report, CONTEXT, &err);
@@ -437,10 +482,7 @@ impl<'a> Searcher<'a> {
                         Call::Done(Err(err))
                             if err.is_unavailable() || matches!(err, SlskdError::Cancelled) =>
                         {
-                            if self.album_failure(&mut report, &mut breaker, album, &snapshot, &err)
-                            {
-                                break;
-                            }
+                            Some(err)
                         }
                         Call::Done(Err(err)) => {
                             // The legacy setup resets the album for a later attempt when the
@@ -459,13 +501,29 @@ impl<'a> Searcher<'a> {
                                 self.error(&mut report, CONTEXT, &err);
                                 break;
                             }
+                            None
                         }
                     }
                 }
-                Err(SearchStrategyError::Slskd(err)) => {
-                    if self.album_failure(&mut report, &mut breaker, album, &snapshot, &err) {
-                        break;
+                Err(SearchStrategyError::Slskd(err)) => Some(err),
+            };
+            if let Some(err) = failure {
+                let failed = SongFailure {
+                    context: CONTEXT,
+                    song: album,
+                    snapshot: &snapshot,
+                    err: &err,
+                    retried,
+                };
+                match self.song_failure(&mut report, &mut breaker, failed).await {
+                    AfterFailure::Count => {}
+                    AfterFailure::Retry => {
+                        report.searched = searched_before;
+                        queue.push_front((index, album));
+                        retry_next = true;
+                        continue;
                     }
+                    AfterFailure::Stop => break,
                 }
             }
 
@@ -566,24 +624,75 @@ impl<'a> Searcher<'a> {
         Flow::Continue
     }
 
-    /// Log an slskd failure for one album, restore its pre-search state, and return `true` when
-    /// the circuit breaker trips.
-    fn album_failure(
+    async fn song_failure(
         &self,
         report: &mut LoopReport,
         breaker: &mut Breaker,
-        album: &SongRecord,
-        snapshot: &PreSearchSnapshot,
-        err: &SlskdError,
-    ) -> bool {
-        const CONTEXT: &str = "album-search";
-        self.slskd_error(report, CONTEXT, album, err);
-        self.restore(report, CONTEXT, &album.source_id, snapshot);
-        if breaker.failure() {
-            self.breaker_tripped(report, CONTEXT);
-            return true;
+        failed: SongFailure<'_>,
+    ) -> AfterFailure {
+        let after = self
+            .after_failure(report, failed.retried, failed.song, failed.err)
+            .await;
+        if after == AfterFailure::Count {
+            self.slskd_error(report, failed.context, failed.song, failed.err);
         }
-        false
+        self.restore(
+            report,
+            failed.context,
+            &failed.song.source_id,
+            failed.snapshot,
+        );
+        if after == AfterFailure::Count && breaker.failure() {
+            self.breaker_tripped(report, failed.context);
+            return AfterFailure::Stop;
+        }
+        after
+    }
+
+    async fn after_failure(
+        &self,
+        report: &mut LoopReport,
+        retried: bool,
+        song: &SongRecord,
+        err: &SlskdError,
+    ) -> AfterFailure {
+        if retried {
+            return AfterFailure::Count;
+        }
+        let checked = tokio::select! {
+            result = self.deps.slskd.ensure_ready() => result,
+            () = self.cancel.cancelled() => {
+                report.interrupted = true;
+                return AfterFailure::Stop;
+            }
+        };
+        if checked.is_ok() {
+            return AfterFailure::Count;
+        }
+        tracing::info!(
+            target: LOG_TARGET,
+            run_id = self.run_id,
+            song_id = %song.source_id,
+            cause = %err,
+            "slskd lost its login during a search; song is tried again after the login wait"
+        );
+        let shown = shown_run(self.deps);
+        match wait_for_login(self.deps, self.cancel, self.run_id).await {
+            Login::LoggedIn => {
+                if let Some(shown) = shown {
+                    show_run(self.deps, self.run_id, shown);
+                }
+                AfterFailure::Retry
+            }
+            Login::LimitReached => {
+                report.searches_skipped = true;
+                AfterFailure::Stop
+            }
+            Login::Interrupted => {
+                report.interrupted = true;
+                AfterFailure::Stop
+            }
+        }
     }
 
     /// Run the query rounds for one song until `accept` takes a match. Waits
@@ -788,6 +897,14 @@ impl<'a> Searcher<'a> {
         report.errors = true;
         logging::run_error(self.run_id, context, cause);
     }
+}
+
+struct SongFailure<'a> {
+    context: &'static str,
+    song: &'a SongRecord,
+    snapshot: &'a PreSearchSnapshot,
+    err: &'a SlskdError,
+    retried: bool,
 }
 
 struct RestoreFailed<'a> {

@@ -2476,7 +2476,7 @@ pub(crate) mod test_engine {
                     ),
                     intervals: SchedulerIntervals::default(),
                     pipeline_pacing: PipelinePacingConfig {
-                        login_check_gap: Duration::ZERO,
+                        login_checks_required: 1,
                         ..PipelinePacingConfig::default()
                     },
                     launch_origin: origin,
@@ -5278,7 +5278,7 @@ mod engine_services_tests {
                     .count();
                 if finished < 2 && steps < 200 {
                     steps += 1;
-                    engine.clock.advance(pacing::WAKE_CHECK_GAP);
+                    engine.clock.advance(pacing::LOGIN_CHECK_GAP);
                 }
                 finished >= 2
             },
@@ -5299,7 +5299,7 @@ mod engine_services_tests {
             || {
                 if !done() && steps < 200 {
                     steps += 1;
-                    engine.clock.advance(pacing::WAKE_CHECK_GAP);
+                    engine.clock.advance(pacing::LOGIN_CHECK_GAP);
                 }
                 done()
             },

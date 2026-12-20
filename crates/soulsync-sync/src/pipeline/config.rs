@@ -3,8 +3,10 @@ use std::time::Duration;
 use crate::pacing;
 
 /// The pacing and limit numbers one pipeline run uses. [`Default`] takes every value from
-/// [`crate::pacing`], which cites the line of the legacy setup for each. Tests keep the defaults and move a
-/// `FakeClock` instead of shrinking them.
+/// [`crate::pacing`], which cites the line of the legacy setup for each value the legacy setup
+/// had. Tests keep the defaults and move a `FakeClock` instead of shrinking them, except the
+/// desktop test engine, which sets `login_checks_required` to 1 because its `FakeClock` moves only
+/// when a test moves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelinePacingConfig {
     pub no_match_delay: Duration,
@@ -47,8 +49,8 @@ impl Default for PipelinePacingConfig {
             mid_run_poll_interval: pacing::MID_RUN_POLL_INTERVAL,
             retry_cooldown_days: pacing::RETRY_COOLDOWN_DAYS,
             upgrade_check_cooldown_days: pacing::UPGRADE_CHECK_COOLDOWN_DAYS,
-            login_checks_required: pacing::WAKE_CHECKS_REQUIRED,
-            login_check_gap: pacing::WAKE_CHECK_GAP,
+            login_checks_required: pacing::LOGIN_CHECKS_REQUIRED,
+            login_check_gap: pacing::LOGIN_CHECK_GAP,
             login_wait_limit: pacing::LOGIN_WAIT_LIMIT,
         }
     }

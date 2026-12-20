@@ -147,13 +147,14 @@ pub const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(10);
 pub const MID_RUN_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Gap between two checks of the login wait.
-pub const WAKE_CHECK_GAP: Duration = Duration::from_secs(5);
+pub const LOGIN_CHECK_GAP: Duration = Duration::from_secs(5);
 
 /// Consecutive logged-in checks the login wait requires.
-pub const WAKE_CHECKS_REQUIRED: u32 = 2;
+pub const LOGIN_CHECKS_REQUIRED: u32 = 2;
 
-/// The longest a pipeline run waits for slskd to log in before its first search. A run still
-/// waiting at this limit skips its searches and its transfer poll.
+/// The longest one login wait of a pipeline run lasts, before its first search or after a search
+/// fails while slskd is logged out. A run still waiting at this limit skips the rest of its
+/// searches and its transfer poll.
 pub const LOGIN_WAIT_LIMIT: Duration = Duration::from_secs(3 * 60);
 
 /// How long `Scheduler::shutdown` waits for a cancelled run to finish its current step before it

@@ -53,9 +53,9 @@ pub(super) async fn run_once(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Login {
+pub(super) enum Login {
     LoggedIn,
-    NotLoggedIn,
+    LimitReached,
     Interrupted,
 }
 
@@ -92,13 +92,13 @@ impl Run<'_> {
         if self.stop_requested() {
             return Flow::Interrupted;
         }
-        match self.wait_for_login().await {
+        match wait_for_login(self.deps, self.cancel, self.run_id).await {
             Login::LoggedIn => {
                 if self.search_and_poll().await == Flow::Interrupted {
                     return Flow::Interrupted;
                 }
             }
-            Login::NotLoggedIn => self.summary.searches_skipped = true,
+            Login::LimitReached => self.summary.searches_skipped = true,
             Login::Interrupted => return Flow::Interrupted,
         }
 
@@ -150,6 +150,9 @@ impl Run<'_> {
             };
             if self.absorb(report) == Flow::Interrupted {
                 return Flow::Interrupted;
+            }
+            if self.summary.searches_skipped {
+                return Flow::Continue;
             }
         }
 
@@ -234,40 +237,6 @@ impl Run<'_> {
         flow
     }
 
-    async fn wait_for_login(&self) -> Login {
-        let pacing = self.deps.pacing;
-        let checks = LoginChecks {
-            required: pacing.login_checks_required,
-            gap: pacing.login_check_gap,
-        };
-        let run_id = self.run_id;
-        let mut waited = false;
-        let login = {
-            let logged_in =
-                slskd::wait_for_login(&*self.deps.slskd, &*self.deps.clock, checks, |cause| {
-                    if !waited {
-                        waited = true;
-                        tracing::info!(
-                            target: LOG_TARGET,
-                            run_id,
-                            cause = %cause,
-                            "run waits for slskd to log in before searching"
-                        );
-                    }
-                });
-            tokio::select! {
-                biased;
-                () = self.cancel.cancelled() => Login::Interrupted,
-                () = logged_in => Login::LoggedIn,
-                () = self.deps.clock.sleep(pacing.login_wait_limit) => Login::NotLoggedIn,
-            }
-        };
-        if waited && login == Login::LoggedIn {
-            tracing::info!(target: LOG_TARGET, run_id, "slskd logged in, run searches");
-        }
-        login
-    }
-
     fn reset_retries(&mut self) {
         self.set_stage(PipelineStage::ResettingRetries);
         let days = self.deps.pacing.retry_cooldown_days;
@@ -302,6 +271,7 @@ impl Run<'_> {
         self.summary.counts.delivered += report.delivered;
         self.summary.searched += report.searched;
         self.summary.errors |= report.errors;
+        self.summary.searches_skipped |= report.searches_skipped;
         if report.interrupted {
             Flow::Interrupted
         } else {
@@ -388,14 +358,7 @@ impl Run<'_> {
         let current = EngineRunStatus::new(stage.display_text())
             .with_run(self.run_id, self.started_text.clone())
             .with_counts(self.summary.counts);
-        if let Err(err) = self.deps.status.set_current_run(Some(current)) {
-            tracing::warn!(
-                target: LOG_TARGET,
-                run_id = self.run_id,
-                cause = %err,
-                "updating the current run stage failed"
-            );
-        }
+        show_run(self.deps, self.run_id, current);
     }
 
     async fn emit(&self, change: SyncChange) {
@@ -407,6 +370,70 @@ impl Run<'_> {
                 "sync event not delivered"
             );
         }
+    }
+}
+
+pub(super) async fn wait_for_login(
+    deps: &PipelineDeps,
+    cancel: &CancelToken,
+    run_id: i64,
+) -> Login {
+    let pacing = deps.pacing;
+    let checks = LoginChecks {
+        required: pacing.login_checks_required,
+        gap: pacing.login_check_gap,
+    };
+    let mut waited = false;
+    let login = {
+        let logged_in = slskd::wait_for_login(&*deps.slskd, &*deps.clock, checks, |cause| {
+            if !waited {
+                waited = true;
+                tracing::info!(
+                    target: LOG_TARGET,
+                    run_id,
+                    cause = %cause,
+                    "run waits for slskd to log in before searching"
+                );
+                if let Some(mut waiting) = shown_run(deps) {
+                    waiting.stage = PipelineStage::WaitingForLogin.display_text().to_string();
+                    show_run(deps, run_id, waiting);
+                }
+            }
+        });
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Login::Interrupted,
+            () = logged_in => Login::LoggedIn,
+            () = deps.clock.sleep(pacing.login_wait_limit) => Login::LimitReached,
+        }
+    };
+    match login {
+        Login::LoggedIn if waited => {
+            tracing::info!(target: LOG_TARGET, run_id, "slskd logged in, run searches");
+        }
+        Login::LimitReached => tracing::warn!(
+            target: LOG_TARGET,
+            run_id,
+            limit_secs = pacing.login_wait_limit.as_secs(),
+            "slskd did not log in within the login wait limit, run skips its searches"
+        ),
+        _ => {}
+    }
+    login
+}
+
+pub(super) fn shown_run(deps: &PipelineDeps) -> Option<EngineRunStatus> {
+    deps.status.snapshot().ok()?.current_run().cloned()
+}
+
+pub(super) fn show_run(deps: &PipelineDeps, run_id: i64, run: EngineRunStatus) {
+    if let Err(err) = deps.status.set_current_run(Some(run)) {
+        tracing::warn!(
+            target: LOG_TARGET,
+            run_id,
+            cause = %err,
+            "updating the current run stage failed"
+        );
     }
 }
 

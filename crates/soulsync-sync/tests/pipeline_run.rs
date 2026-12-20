@@ -43,7 +43,10 @@ use soulsync_sync::sources::{
     SpotifySource, UpdateSourceInput, YoutubeSource,
 };
 use soulsync_sync::spotify::FakeSpotifyClient;
-use soulsync_sync::status::{EngineError, EngineStatusStore, IgnoringEngineStatusObserver};
+use soulsync_sync::status::{
+    EngineError, EngineStatus, EngineStatusObserver, EngineStatusStore,
+    IgnoringEngineStatusObserver,
+};
 use soulsync_sync::title_parser::{FakeAnthropicClient, TitleParser};
 use soulsync_sync::yt_dlp::{
     FakeYtDlpRunner, FlatPlaylistEntry, YtDlpError, YtDlpFuture, YtDlpRunner,
@@ -2822,6 +2825,8 @@ async fn a_run_cancelled_during_delivery_finishes_the_current_song_and_stops() {
 
 const RUN_WAITS_FOR_LOGIN: &str = "run waits for slskd to log in before searching";
 const RUN_LOGGED_IN: &str = "slskd logged in, run searches";
+const RUN_SKIPS_SEARCHES: &str =
+    "slskd did not log in within the login wait limit, run skips its searches";
 
 fn log_out_until(h: &Harness, after: Duration) {
     h.slskd
@@ -2835,6 +2840,72 @@ fn log_out_until(h: &Harness, after: Duration) {
             .set_server_state(ServerState::logged_in())
             .expect("log in");
     });
+}
+
+#[derive(Default)]
+struct StageLog(Mutex<Vec<String>>);
+
+impl EngineStatusObserver for StageLog {
+    fn changed(&self, status: EngineStatus) {
+        let Some(run) = status.current_run() else {
+            return;
+        };
+        let mut stages = self.0.lock().expect("stage log lock");
+        if stages.last() != Some(&run.stage) {
+            stages.push(run.stage.clone());
+        }
+    }
+}
+
+fn record_stages(h: &Harness) -> Arc<StageLog> {
+    let log = Arc::new(StageLog::default());
+    h.status.add_observer(log.clone()).expect("add observer");
+    log
+}
+
+const STAGES_AFTER_LOGIN: [&str; 7] = [
+    "Retrying not_found songs...",
+    "Searching upgrades...",
+    "Searching tracks...",
+    "Searching albums...",
+    "Checking downloads...",
+    "Delivering files...",
+    "Cleaning up...",
+];
+
+#[tokio::test]
+async fn a_run_that_finds_slskd_logged_in_shows_no_waiting_stage() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    let stages = record_stages(&h);
+
+    h.run().await;
+
+    let mut expected = vec!["Starting pipeline...", "Syncing sources..."];
+    expected.extend(STAGES_AFTER_LOGIN);
+    assert_eq!(*stages.0.lock().expect("stage log lock"), expected);
+}
+
+#[tokio::test]
+async fn a_run_shows_the_waiting_stage_while_it_waits_for_slskd_to_log_in() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    log_out_until(&h, Duration::from_secs(12));
+    let stages = record_stages(&h);
+
+    h.run().await;
+
+    let mut expected = vec![
+        "Starting pipeline...",
+        "Syncing sources...",
+        "Waiting for slskd to log in...",
+    ];
+    expected.extend(STAGES_AFTER_LOGIN);
+    assert_eq!(*stages.0.lock().expect("stage log lock"), expected);
 }
 
 #[tokio::test]
@@ -2944,8 +3015,53 @@ async fn a_run_skips_its_searches_when_slskd_stays_logged_out_for_the_whole_wait
         "{lines:#?}"
     );
     assert!(lines_with(&lines, RUN_LOGGED_IN).is_empty(), "{lines:#?}");
+    let skipped = lines_with(&lines, RUN_SKIPS_SEARCHES);
+    assert_eq!(skipped.len(), 1, "{lines:#?}");
+    assert!(skipped[0].starts_with("WARN"), "{lines:#?}");
     let runs = h.runs();
     assert_eq!(runs[0].status, PipelineRunStatus::Completed);
+}
+
+#[tokio::test]
+async fn a_login_that_arrives_exactly_at_the_wait_limit_still_counts() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    log_out_until(&h, Duration::from_secs(172));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.headline, "Queued 1 new download", "{lines:#?}");
+    assert_eq!(h.song_titled(BOC.1).status, SongStatus::Queued);
+    let starts: Vec<i64> = h
+        .timed
+        .starts()
+        .into_iter()
+        .map(|(at, _)| seconds_since_start(at))
+        .collect();
+    assert_eq!(starts, vec![180], "{lines:#?}");
+}
+
+#[tokio::test]
+async fn the_searches_skipped_headline_wins_over_the_dest_root_warning() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    break_sentinel(&h);
+    h.slskd
+        .set_server_state(ServerState::disconnected())
+        .expect("log out");
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.headline, SEARCHES_SKIPPED, "{lines:#?}");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+    let status = h.status.snapshot().expect("status");
+    assert!(status
+        .errors()
+        .iter()
+        .any(|err| matches!(err, EngineError::DestUnavailable { .. })));
 }
 
 fn mend_sentinel(h: &Harness) {
@@ -2988,7 +3104,7 @@ async fn a_run_that_skips_its_searches_still_delivers_what_finished() {
 }
 
 #[tokio::test]
-async fn a_pause_during_the_login_wait_ends_the_run_interrupted_with_no_song_changed() {
+async fn a_cancel_during_the_login_wait_ends_the_run_interrupted_with_no_song_changed() {
     let h = Harness::new();
     h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
         .await;
@@ -3003,13 +3119,13 @@ async fn a_pause_during_the_login_wait_ends_the_run_interrupted_with_no_song_cha
     let (outcome, lines) = h
         .drive(capture_tracing_async(async move {
             let cancel = CancelToken::new();
-            let pause_a_minute_in = async {
+            let cancel_a_minute_in = async {
                 clock.sleep(Duration::from_secs(60)).await;
                 cancel.cancel();
             };
             let (outcome, ()) = tokio::join!(
                 pipeline.run_once(RunTrigger::Scheduled, &cancel),
-                pause_a_minute_in
+                cancel_a_minute_in
             );
             outcome
         }))
@@ -3020,6 +3136,185 @@ async fn a_pause_during_the_login_wait_ends_the_run_interrupted_with_no_song_cha
     assert_eq!(outcome.duration, Duration::from_secs(60), "{lines:#?}");
     assert_eq!(search_state(&h), before);
     assert_eq!(h.slskd.call_count(SlskdCall::StartSearch), 0);
+}
+
+fn log_out_at_first_search(h: &Harness, back_after: Option<Duration>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let logged_out = AtomicBool::new(false);
+    let slskd = Arc::clone(&h.slskd);
+    let clock = Arc::clone(&h.clock);
+    h.timed.set_on_start_search(move |_| {
+        if logged_out.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        slskd
+            .set_server_state(ServerState::disconnected())
+            .expect("log out");
+        let Some(after) = back_after else {
+            return;
+        };
+        let slskd = Arc::clone(&slskd);
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move {
+            clock.sleep(after).await;
+            slskd
+                .set_server_state(ServerState::logged_in())
+                .expect("log in");
+        });
+    });
+}
+
+#[tokio::test]
+async fn a_search_that_fails_while_slskd_lost_its_login_waits_and_tries_the_song_again() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    let stages = record_stages(&h);
+    log_out_at_first_search(&h, Some(Duration::from_secs(3)));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.status, PipelineRunStatus::Completed);
+    assert_eq!(outcome.headline, "Queued 1 new download", "{lines:#?}");
+    assert_eq!(outcome.level, HeadlineLevel::Info);
+    let song = h.song_titled(BOC.1);
+    assert_eq!(song.status, SongStatus::Queued);
+    assert_eq!(song.search_attempts, 1);
+    let starts: Vec<i64> = h
+        .timed
+        .starts()
+        .into_iter()
+        .map(|(at, _)| seconds_since_start(at))
+        .collect();
+    assert_eq!(starts, vec![15], "{lines:#?}");
+    assert!(
+        lines_with(&lines, "pipeline run error").is_empty(),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        *stages.0.lock().expect("stage log lock"),
+        [
+            "Starting pipeline...",
+            "Syncing sources...",
+            "Retrying not_found songs...",
+            "Searching upgrades...",
+            "Searching tracks...",
+            "Waiting for slskd to log in...",
+            "Searching tracks...",
+            "Searching albums...",
+            "Checking downloads...",
+            "Delivering files...",
+            "Cleaning up...",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_album_search_that_fails_while_slskd_lost_its_login_tries_the_album_again() {
+    let h = Harness::new();
+    h.text_source("Albums", SearchMode::Album, &["Autechre - Amber"])
+        .await;
+    offer_album(&h, PEER, "Autechre", "Amber", 2);
+    log_out_at_first_search(&h, Some(Duration::from_secs(3)));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.headline, "Queued 1 new download", "{lines:#?}");
+    assert_eq!(h.song_titled("Amber").search_attempts, 1);
+    assert!(
+        lines_with(&lines, "pipeline run error").is_empty(),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_login_loss_after_two_failed_songs_does_not_trip_the_circuit_breaker() {
+    let h = Harness::new();
+    let tracks = [BOC, APHEX, BURIAL];
+    let source_lines = tracks.map(line);
+    h.text_source(
+        "Crate A",
+        SearchMode::Track,
+        &source_lines.each_ref().map(String::as_str),
+    )
+    .await;
+    h.offer_tracks(&tracks);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    let logged_out = Mutex::new(false);
+    let slskd = Arc::clone(&h.slskd);
+    let clock = Arc::clone(&h.clock);
+    h.timed.set_on_start_search(move |query| {
+        let mut logged_out = logged_out.lock().expect("logged out lock");
+        if *logged_out || !query.contains(BURIAL.0) {
+            return;
+        }
+        *logged_out = true;
+        slskd
+            .set_server_state(ServerState::disconnected())
+            .expect("log out");
+        let slskd = Arc::clone(&slskd);
+        let clock = Arc::clone(&clock);
+        tokio::spawn(async move {
+            clock.sleep(Duration::from_secs(3)).await;
+            slskd
+                .set_server_state(ServerState::logged_in())
+                .expect("log in");
+        });
+    });
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.counts.downloads_queued, 1, "{lines:#?}");
+    assert_eq!(h.song_titled(BOC.1).status, SongStatus::New);
+    assert_eq!(h.song_titled(APHEX.1).status, SongStatus::New);
+    assert_eq!(h.song_titled(BURIAL.1).status, SongStatus::Queued);
+    assert_eq!(run_errors(&lines, "track-search").len(), 2, "{lines:#?}");
+    assert!(
+        lines_with(&lines, "consecutive slskd errors").is_empty(),
+        "{lines:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_login_lost_mid_run_for_the_whole_wait_skips_the_rest_of_the_searches() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC), &line(APHEX)])
+        .await;
+    h.text_source("Albums", SearchMode::Album, &["Autechre - Amber"])
+        .await;
+    h.offer_tracks(&[BOC, APHEX]);
+    offer_album(&h, PEER, "Autechre", "Amber", 2);
+    let before = search_state(&h);
+    log_out_at_first_search(&h, None);
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.status, PipelineRunStatus::Completed);
+    assert_eq!(outcome.headline, SEARCHES_SKIPPED, "{lines:#?}");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+    assert_eq!(
+        outcome.duration,
+        Duration::from_secs(5 + 180),
+        "the start wait's gap, then the wait limit"
+    );
+    assert_eq!(search_state(&h), before);
+    assert_eq!(h.slskd.call_count(SlskdCall::StartSearch), 1);
+    assert_eq!(
+        h.slskd.call_count(SlskdCall::GetDownloads),
+        1,
+        "the track loop's queue slot count, and no transfer poll"
+    );
+    assert!(
+        lines_with(&lines, "pipeline run error").is_empty(),
+        "{lines:#?}"
+    );
+    let skipped = lines_with(&lines, RUN_SKIPS_SEARCHES);
+    assert_eq!(skipped.len(), 1, "{lines:#?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5012,10 +5307,10 @@ async fn a_binding_left_by_a_stop_after_a_delivery_never_deletes_the_next_downlo
 async fn delivered_with_a_stale_binding(h: &Harness) -> DateTime<Utc> {
     finish_into(h, &transfer_from(h, PEER_A), &intro_exact(h), 1);
     h.run().await;
-    let bound_at = h.clock.now_utc();
+    let at = h.clock.now_utc();
     assert_eq!(intro_song(h, "Autechre").status, SongStatus::Delivered);
     assert!(!intro_exact(h).exists());
-    let stamp = |at: DateTime<Utc>| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let stamp = at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let released_by = intro_song(h, "Autechre").source_id;
     h.db.transaction(|tx| {
         tx.execute(
@@ -5027,15 +5322,15 @@ async fn delivered_with_a_stale_binding(h: &Harness) -> DateTime<Utc> {
                 PEER_A,
                 AUTECHRE_INTRO,
                 i64::try_from(SIZE).expect("size"),
-                stamp(bound_at),
-                stamp(h.clock.now_utc()),
+                stamp,
+                stamp,
                 released_by.as_str(),
             ],
         )?;
         Ok::<_, soulsync_core::app_db::AppDbError>(())
     })
     .expect("stale binding");
-    bound_at
+    at
 }
 
 /// S1: the next download slskd moves to a path a stale binding names was written after that
