@@ -298,7 +298,7 @@ One pass of the sync engine over every enabled source: sync sources, search, pol
 _Avoid_: job, sync job
 
 **Song failure**:
-One song in a pipeline run whose search, browse or enqueue slskd refused, without stopping its search loop. It gives the run a warning headline that counts the failures, where any other run error gives the error headline.
+One song or album in a pipeline run whose search, browse or enqueue failed without stopping its search loop. It gives the run a warning headline that counts the failures, where any other run error gives the error headline.
 _Avoid_: failed song
 
 **Catch-up run**:
