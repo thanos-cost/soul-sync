@@ -1750,6 +1750,12 @@ async fn a_skipped_retry_whose_download_list_cannot_be_read_stays_due() {
     assert_eq!(waiting.status, AlbumFileStatus::Failed);
     assert_eq!(waiting.retry_count, 0);
     assert!(waiting.retry().is_some());
+
+    h.poll_ok().await;
+
+    let retried = &album_file_rows(&h, &sid)[1];
+    assert_eq!(retried.status, AlbumFileStatus::Queued);
+    assert_eq!(retried.retry_count, 1);
 }
 
 #[tokio::test]
@@ -1758,12 +1764,15 @@ async fn a_retry_slskd_skips_because_the_file_is_already_in_progress_is_recorded
     let (sid, remote) = album_with_a_retry_due(&h).await;
     h.enqueue(PEER, remote.as_str(), SIZE).await;
 
-    h.poll_ok().await;
+    let lines = poll_capturing(&h).await;
 
     let retried = &album_file_rows(&h, &sid)[1];
     assert_eq!(retried.status, AlbumFileStatus::Queued);
     assert_eq!(retried.retry_count, 1);
     assert_eq!(h.song(&sid).status, SongStatus::Downloading);
+    let enqueued = lines_with(&lines, "album file retry enqueued");
+    assert_eq!(enqueued.len(), 1, "{lines:#?}");
+    assert_fields(enqueued[0], &["retry=1", "joined=true"]);
 }
 
 #[tokio::test]
