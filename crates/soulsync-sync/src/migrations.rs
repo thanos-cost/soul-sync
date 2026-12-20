@@ -201,12 +201,6 @@ const SYNC_V3_SQL: &str = "
 ALTER TABLE staged_bindings ADD COLUMN released_by TEXT;
 ";
 
-/// Additive only: a column with a default and a nullable column, so every album file keeps its
-/// values and reads a retry count of 0 and no failure time.
-///
-/// `retry_count` is how many album file retries the file has used. `date_failed` is the time of
-/// the file's last failure, `NULL` unless the row is `failed`. The retry limit lives in
-/// [`crate::pacing::ALBUM_FILE_RETRIES`], not in the CHECK, so changing it needs no migration.
 const SYNC_V4_SQL: &str = "
 ALTER TABLE album_files ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0
     CHECK (retry_count >= 0);
@@ -925,7 +919,6 @@ mod tests {
         upgraded.close().expect("close upgraded db");
     }
 
-    /// A database at sync v3 holding a queued, a downloaded and a failed album file.
     #[test]
     fn a_v3_database_upgrades_to_v4_with_every_album_file_intact() {
         const V3_ONLY: &[Migration] = &[

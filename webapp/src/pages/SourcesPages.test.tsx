@@ -622,7 +622,6 @@ describe("SourceDetailPage with built-in engine", () => {
         attempt_limit: 10,
         failed_peers: failedPeers,
       });
-      // The engine sends UTC. Build it from local times so the test holds in any time zone.
       const utcOfLocal = (day: number, hour: number, minute: number) =>
         new Date(2026, 11, day, hour, minute).toISOString().replace(".000Z", "Z");
       const songs = [

@@ -53,8 +53,6 @@ fn env_on(db: Arc<AppDb>) -> Env {
     }
 }
 
-/// An in-memory env whose lifecycle stamps times from a [`FakeClock`] that starts at
-/// 2026-12-19 13:00:00 UTC.
 fn env_with_clock() -> (Env, FakeClock) {
     let clock = FakeClock::new(Utc.with_ymd_and_hms(2026, 12, 19, 13, 0, 0).unwrap());
     let db =
@@ -407,7 +405,6 @@ fn an_album_file_retry_requeues_the_file_counts_it_and_clears_the_failure_time()
     );
     assert_eq!(status_of(&env, &sid), SongStatus::Downloading);
 
-    // The requeued file can fail again, and its next failure time is recorded.
     clock.advance(Duration::from_secs(5 * 60));
     env.lifecycle
         .mark_album_file_failed(id)
@@ -440,7 +437,6 @@ fn a_refused_album_file_retry_counts_it_and_records_a_new_failure_time() {
     assert_eq!(row.date_failed.as_deref(), Some("2026-12-19T14:00:00Z"));
     assert_eq!(row.date_queued, queued_at);
 
-    // A file that is not failed has no retry to refuse.
     let queued = env.store.get_album_files(&sid).expect("rows")[1].id;
     let before = env.store.get_album_files(&sid).expect("before");
     assert!(matches!(

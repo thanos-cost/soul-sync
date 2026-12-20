@@ -522,7 +522,6 @@ fn insert_album_files_tx(
     Ok(files.len())
 }
 
-/// The `album_files` columns [`RawAlbumFileRow::from_row`] reads, in its order.
 const ALBUM_FILE_SELECT_COLUMNS: &str = "id, source_id, slsk_username, filename, size, extension,
     status, date_queued, date_downloaded, local_path, retry_count, date_failed";
 
@@ -725,7 +724,6 @@ struct RawSourceSongRow {
     failed_peers_json: Option<String>,
     /// Filled after the row is read, from the membership's live delivered album files.
     live_album_folder: Option<String>,
-    /// Filled after the row is read for a `downloading` album, from its `failed` album files.
     failed_album_files: Vec<AlbumFileRecord>,
 }
 
@@ -808,9 +806,6 @@ impl RawSourceSongRow {
     }
 }
 
-/// The note of a `downloading` album with a `failed` file that has a retry left. It counts every
-/// `failed` file, and takes the retry from the file whose retry may start first, the lowest id on
-/// a tie. An album whose every `failed` file used every retry gets none, because it resets.
 fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusNote> {
     let (retry, not_before) = failed_files
         .iter()
@@ -827,8 +822,6 @@ fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusN
     })
 }
 
-/// The note of a `new` album that was searched before or has a failed peer. An album from a
-/// manual search can have a failed peer and no search yet.
 fn album_search_note(
     search_attempts: i64,
     failed_peers_json: Option<&str>,
@@ -845,7 +838,6 @@ fn album_search_note(
     }))
 }
 
-/// The peers in `songs.failed_peers_json`, which an album search skips.
 fn parse_failed_peers(raw: Option<&str>) -> Result<HashSet<PeerUsername>, SongError> {
     let Some(json_str) = raw.filter(|json_str| !json_str.trim().is_empty()) else {
         return Ok(HashSet::new());
@@ -1167,8 +1159,6 @@ fn read_album_file_status_tx(
     AlbumFileStatus::parse(&status_raw)
 }
 
-/// Check that an album file retry toward `to` may run on `album_file_id`: the row is `failed` and
-/// has a retry left. Returns the row's current retry count.
 fn check_album_file_retry_tx(
     tx: &Transaction<'_>,
     album_file_id: AlbumFileId,
@@ -2558,8 +2548,6 @@ impl SongStore {
                     .collect::<Result<Vec<_>, _>>()?;
                 raw.live_album_folder = live_album_folder(&live_files);
             }
-
-            // 4. Failed files of downloading albums, for the album file retry note.
             let mut failed_files_stmt = conn.prepare(&format!(
                 "SELECT {ALBUM_FILE_SELECT_COLUMNS}
                  FROM album_files
@@ -4384,16 +4372,12 @@ impl SongStore {
                         params![now.as_str(), album_file_id.get()],
                     )?;
                 }
-                // `Failed -> Failed` is a retry and writes nothing, so the first `date_failed`
-                // stays; the checks above refuse every other pair.
                 _ => {}
             }
             Ok(())
         })
     }
 
-    /// Album file retry enqueued: `Failed -> Queued`, adding 1 to `retry_count`, clearing
-    /// `date_failed` and setting `date_queued` to `now`. Returns the new retry count.
     pub(super) fn transition_retry_album_file(
         &self,
         album_file_id: AlbumFileId,
@@ -4416,8 +4400,6 @@ impl SongStore {
         })
     }
 
-    /// Album file retry refused: `Failed -> Failed`, adding 1 to `retry_count` and setting
-    /// `date_failed` to `now`. Returns the new retry count.
     pub(super) fn transition_refuse_album_file_retry(
         &self,
         album_file_id: AlbumFileId,
@@ -5614,7 +5596,6 @@ mod tests {
         ));
     }
 
-    /// One album and one track of source 1, each `new` with the given search state.
     fn status_note_fixture(
         album_searches: i64,
         album_failed_peers: Option<&str>,
@@ -5697,7 +5678,6 @@ mod tests {
     fn a_fresh_new_album_and_a_track_song_carry_no_status_note() {
         let (store, src) = status_note_fixture(0, None);
         assert_eq!(status_note_of(&store, src, "dc:album"), None);
-        // The track has 2 searches and a failed peer, and still gets no note.
         assert_eq!(status_note_of(&store, src, "tf:track"), None);
     }
 
@@ -5715,8 +5695,6 @@ mod tests {
         store
             .add_songs(&[used_up], None)
             .expect("add used-up album");
-        // The file with the higher id failed first, so its retry is the earliest. The used-up
-        // file counts as failed and gives neither the retry number nor the time.
         store
             .db
             .transaction(|tx| {
@@ -5756,7 +5734,6 @@ mod tests {
                 not_before: "2026-12-19T14:10:00Z".to_string(),
             })
         );
-        // A file that used every retry waits for the album reset, not for a retry.
         assert_eq!(status_note_of(&store, src, "dc:used-up"), None);
     }
 }

@@ -1,11 +1,6 @@
 import type { SongStatusNote } from "../types/sync";
 import { formatEngineTime } from "./format";
 
-/**
- * The line the source detail page shows under an album row's status badge, with times in this
- * Mac's time zone. A retry time that has passed or cannot be read says "due now", so the line
- * never shows a time in the past.
- */
 export function formatSongStatusNote(note: SongStatusNote, nowMs: number): string {
   switch (note.kind) {
     case "album_search":
@@ -28,7 +23,6 @@ function albumFileRetryNote(
   return `${failed}, ${retry} after ${localTime(note.not_before, nowMs)}`;
 }
 
-/** `HH:MM` when the time falls on today's local date, else `YYYY-MM-DD HH:MM`. */
 function localTime(utc: string, nowMs: number): string {
   const at = formatEngineTime(utc);
   const today = formatEngineTime(new Date(nowMs).toISOString());

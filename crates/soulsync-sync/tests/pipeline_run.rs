@@ -5015,8 +5015,6 @@ async fn album_reset_after_a_partial_download(
 
 /// M1: the album's finished files stay for 6 days 23 hours after the reset and go at 7 days,
 /// with their emptied folder. The partial file of the running transfer has no binding and stays.
-/// The album stall limit and a file that fails after its third album file retry reach this
-/// reset. A first file failure no longer does: the album waits for an album file retry.
 async fn an_album_reset_after_a_partial_download_loses_its_finished_files_seven_days_after_the_reset(
 ) {
     let (h, finished, partial, reset_at) = album_reset_after_a_partial_download(3).await;
@@ -5323,10 +5321,6 @@ async fn a_symlink_at_a_released_path_is_never_followed() {
     );
 }
 
-/// An album of `tracks` files from `PEER`: every file but the last finished, the last failed by
-/// the peer. One run records the finished files and the failure, so the last file waits for its
-/// first album file retry. Returns the finished files, the waiting file's remote path, the time
-/// of the failure, and that run's outcome and lines.
 async fn album_with_a_file_waiting_for_a_retry(
     tracks: usize,
 ) -> (
@@ -5390,8 +5384,6 @@ async fn album_with_a_file_waiting_for_a_retry(
     )
 }
 
-/// The finished files of an album whose last file waits for an album file retry stay staged
-/// and bound: a run 8 days after the failure deletes none of them.
 async fn an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_bound() {
     let (h, finished, _, failed_at, _, _) = album_with_a_file_waiting_for_a_retry(3).await;
 

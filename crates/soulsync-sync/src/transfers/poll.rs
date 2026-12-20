@@ -245,17 +245,10 @@ struct Cycle<'a> {
     songs_changed: bool,
 }
 
-/// What an album file retry did.
 enum AlbumFileRetried {
-    /// slskd accepted the enqueue and the file is `queued` again.
     Enqueued,
-    /// slskd refused the enqueue while logged in. The file stays `failed` and the retry is used.
     Refused,
-    /// No enqueue reached the peer, because slskd is not logged in or the file has no recorded
-    /// size. Nothing changed, so the file stays due.
     NotUsed,
-    /// The file's row went while the enqueue was in flight, so the new transfer is cancelled
-    /// and the album is left alone this cycle.
     NotRecorded,
 }
 
@@ -861,9 +854,7 @@ impl Cycle<'_> {
         let mut local_paths: Vec<Option<String>> = Vec::with_capacity(files.len());
         let mut queued_bytes = 0u64;
         let mut rows_changed = false;
-        // Files that failed or had a retry refused this cycle, whose next retry gets a line.
         let mut scheduled: Vec<AlbumFileId> = Vec::new();
-        // `failed` files whose album file retry is due.
         let mut due: Vec<&AlbumFileRecord> = Vec::new();
         for file in &files {
             let mut status = file.status;
@@ -923,8 +914,6 @@ impl Cycle<'_> {
         {
             return self.complete_album(album, &local_paths);
         }
-        // The rows as they stand after this cycle's writes. Only a file that failed after its
-        // last album file retry resets the album; any other failed file waits for its retry.
         let used_up = |rows: &[AlbumFileRecord]| {
             rows.iter()
                 .any(|file| file.retry() == Some(AlbumFileRetry::UsedUp))
@@ -939,8 +928,6 @@ impl Cycle<'_> {
         } else {
             None
         };
-        // An album that resets this cycle gets no retry. A retry's new transfer joins this
-        // cycle's index, so a reset after a refused retry still cancels it.
         if !due.is_empty() && !used_up(reread.as_deref().unwrap_or(&files)) {
             for file in due {
                 match self.retry_album_file(album, file).await? {
@@ -1484,8 +1471,6 @@ impl Cycle<'_> {
         }
     }
 
-    /// Enqueue `filename` again from `peer` with the size recorded at the first enqueue. The
-    /// restart re-enqueue and the album file retry both use it.
     async fn enqueue_again(
         &self,
         peer: &PeerUsername,
@@ -1500,10 +1485,6 @@ impl Cycle<'_> {
         Ok(outcome.enqueued)
     }
 
-    /// Album file retry of the `failed` `file`, whose retry is due: enqueue it again from the
-    /// same peer with its recorded size, then record the retry. The request comes from the
-    /// `album_files` row, because slskd may no longer list the old transfer. Enqueue first and
-    /// record after, so a crash between the two leaves the file due again.
     async fn retry_album_file(
         &mut self,
         album: &SongRecord,
@@ -1551,8 +1532,7 @@ impl Cycle<'_> {
             },
             Err(cause) => {
                 // slskd answers HTTP 500 both for a lost login and for a peer it cannot reach,
-                // so one more server state read tells them apart. Only a refusal while logged in
-                // uses the retry.
+                // so one more server state read tells them apart.
                 let logged_in = match self.deps.slskd.server_state().await {
                     Ok(state) => state.is_connected && state.is_logged_in,
                     Err(err) => {

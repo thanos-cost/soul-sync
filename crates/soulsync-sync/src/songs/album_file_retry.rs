@@ -1,9 +1,3 @@
-//! The album file retry rule: when a `failed` album file may be enqueued again from the same
-//! peer, and when it has used every retry.
-//!
-//! [`AlbumFileRecord::retry`] is the only code that reads `retry_count` and `date_failed` to make
-//! a decision. Code that decides on an album file retry calls it and reads neither column.
-
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::pacing::{ALBUM_FILE_RETRIES, ALBUM_FILE_RETRY_WAIT};

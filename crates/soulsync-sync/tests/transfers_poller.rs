@@ -4,9 +4,7 @@
 //! `FakeSyncEventObserver`. No test sleeps for real time: whenever a cycle waits on the clock
 //! (search gap, no-match delay, a delayed fake), the test moves the `FakeClock` to the next
 //! deadline. Songs are created and moved only through `SongStore` and `SongLifecycle`; the only
-//! SQL here seeds a `sources` row and library `files` rows, which belong to other modules, and
-//! writes `album_files` values that `SongLifecycle` never writes: no recorded size, and no failure
-//! time on a failed row from before sync schema v4.
+//! SQL here seeds a `sources` row and library `files` rows, which belong to other modules.
 
 use std::fs;
 use std::future::Future;
@@ -1222,7 +1220,6 @@ async fn an_album_whose_files_sit_in_the_staging_root_is_never_marked_ready() {
     assert_eq!(h.song(&sid).status, SongStatus::Downloading);
 }
 
-/// End `id` the way slskd ends a transfer the peer aborted, a terminal failure at once.
 fn fail_transfer(h: &Harness, id: &TransferId) {
     h.drive_transfer(
         id,
@@ -1233,7 +1230,6 @@ fn fail_transfer(h: &Harness, id: &TransferId) {
     );
 }
 
-/// The album's `album_files` rows, in insert order.
 fn album_file_rows(h: &Harness, sid: &SongId) -> Vec<AlbumFileRecord> {
     h.store().get_album_files(sid).expect("album files")
 }
@@ -1286,7 +1282,6 @@ async fn a_failed_album_file_waits_for_its_retry_and_the_album_keeps_its_other_f
     assert_eq!(enqueues_from(&h, PEER), names.len(), "no retry yet");
 }
 
-/// The slskd enqueues recorded so far, as `(peer, files)`.
 fn recorded_enqueues(h: &Harness) -> Vec<(String, Vec<EnqueueFileRequest>)> {
     h.slskd
         .recorded_enqueues()
@@ -1354,12 +1349,10 @@ async fn a_failed_album_file_is_enqueued_again_from_the_same_peer_one_hour_after
     assert_eq!(h.song(&sid).status, SongStatus::Downloading);
 }
 
-/// The remote path of the album file `name` that [`downloading_album`] queues.
 fn album_remote(name: &str) -> RemotePath {
     remote_path(&format!(r"@@peer1\Music\Radiohead\Pablo Honey\{name}"))
 }
 
-/// The transfer slskd lists now for `remote` from [`PEER`].
 fn current_transfer(h: &Harness, remote: &RemotePath) -> TransferId {
     h.slskd
         .active_transfers()
@@ -1370,7 +1363,6 @@ fn current_transfer(h: &Harness, remote: &RemotePath) -> TransferId {
         .id
 }
 
-/// Move the clock one album file retry wait on, then poll.
 async fn poll_an_hour_later(h: &Harness) {
     h.clock.advance(pacing::ALBUM_FILE_RETRY_WAIT);
     h.poll_ok().await;
@@ -1511,7 +1503,6 @@ async fn each_album_file_counts_its_own_retries() {
     assert_eq!(statuses, [AlbumFileStatus::Queued, AlbumFileStatus::Failed]);
 }
 
-/// An album of two files whose second file failed an hour ago, so its first retry is due.
 async fn album_with_a_retry_due(h: &Harness) -> (SongId, RemotePath) {
     let names = ["01 - You.flac", "02 - Creep.flac"];
     let (sid, ids) = downloading_album(h, "dc:pablo", &names).await;
@@ -1527,7 +1518,6 @@ async fn album_with_a_retry_due(h: &Harness) -> (SongId, RemotePath) {
     (sid, album_remote(names[1]))
 }
 
-/// Poll once with the tracing capture on this task.
 async fn poll_capturing(h: &Harness) -> Vec<String> {
     let ((), lines) = capture_tracing_async(async {
         h.service
@@ -1630,8 +1620,6 @@ async fn a_retry_slskd_refuses_while_logged_in_is_used() {
 async fn a_retry_refused_because_slskd_lost_its_login_is_not_used() {
     let h = Harness::new();
     let (sid, _) = album_with_a_retry_due(&h).await;
-    // slskd loses its login while the retry's enqueue is in flight, so it refuses the enqueue
-    // and the server state read after the refusal says logged out.
     h.slskd
         .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
     let service = h.service.clone();
@@ -1751,7 +1739,6 @@ async fn a_retry_enqueued_for_an_album_that_lost_its_files_meanwhile_is_cancelle
     );
 }
 
-/// Give the `album_files` row of `remote` no recorded size, so the poll never enqueues it.
 fn record_no_size(h: &Harness, sid: &SongId, remote: &RemotePath) {
     h.db.transaction(|tx| {
         tx.execute(
@@ -1763,8 +1750,6 @@ fn record_no_size(h: &Harness, sid: &SongId, remote: &RemotePath) {
     .expect("no recorded size");
 }
 
-/// Clear the failure time of the `album_files` row of `remote`, as for a row that failed before
-/// sync schema v4.
 fn clear_failure_time(h: &Harness, sid: &SongId, remote: &RemotePath) {
     h.db.transaction(|tx| {
         tx.execute(
@@ -1875,7 +1860,6 @@ async fn a_failed_album_file_from_before_sync_schema_v4_is_retried_an_hour_after
     assert_eq!(retried.retry_count, 1);
 }
 
-/// The lines of `lines` that hold `message`.
 fn lines_with<'a>(lines: &'a [String], message: &str) -> Vec<&'a String> {
     lines.iter().filter(|line| line.contains(message)).collect()
 }
@@ -1995,8 +1979,6 @@ async fn a_file_waiting_for_its_retry_leaves_the_album_stall_rule_unchanged() {
     assert!(reset[0].contains("reason=no byte progress"), "{}", reset[0]);
 }
 
-/// Set `enabled` and `deleted_at` of the harness's default source, which belongs to the sources
-/// module.
 fn set_default_source(h: &Harness, enabled: bool, deleted_at: Option<&str>) {
     h.db.transaction(|tx| {
         tx.execute(
@@ -2024,8 +2006,6 @@ async fn an_album_with_no_active_source_gets_no_album_file_retry() {
             before,
             "enabled {enabled}, deleted {deleted_at:?}"
         );
-        // A deleted source's album with no finished file goes back to `new` as before, so its
-        // rows may be gone. Whatever rows remain used no retry.
         assert!(album_file_rows(&h, &sid)
             .iter()
             .all(|file| file.retry_count == 0));
