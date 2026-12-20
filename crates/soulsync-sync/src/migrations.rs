@@ -1055,4 +1055,73 @@ mod tests {
         );
         upgraded.close().expect("close upgraded db");
     }
+
+    /// INTERROGATE: upgrade a copy of a real-shaped v3 database, then open it as an older build.
+    #[test]
+    fn interrogate_real_shaped_v3_copy_upgrades_and_older_build_refuses() {
+        const V3_ONLY: &[Migration] = &[
+            Migration::sql(SYNC_SCHEMA_V1, SYNC_V1_SQL),
+            Migration::sql(SYNC_SCHEMA_V2, SYNC_V2_SQL),
+            Migration::sql(SYNC_SCHEMA_V3, SYNC_V3_SQL),
+        ];
+        let Ok(path) = std::env::var("INTERROGATE_V3_DB") else {
+            eprintln!("INTERROGATE_V3_DB not set, skipped");
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let dump = |db: &AppDb| -> Vec<String> {
+            db.read(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT id || '|' || source_id || '|' || slsk_username || '|' || filename || '|' || size
+                        || '|' || extension || '|' || status || '|' || date_queued || '|'
+                        || COALESCE(date_downloaded, 'NULL') || '|' || COALESCE(local_path, 'NULL')
+                     FROM album_files ORDER BY id",
+                )?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, AppDbError>(rows)
+            })
+            .expect("dump")
+        };
+        let before = {
+            let v3 = AppDb::open(&path, &[core_migrations(), MigrationSet::new(SYNC_SCOPE, V3_ONLY)])
+                .expect("open at v3");
+            let rows = dump(&v3);
+            v3.close().expect("close");
+            rows
+        };
+        let upgraded = AppDb::open(&path, &[core_migrations(), sync_migrations()]).expect("upgrade");
+        let after = dump(&upgraded);
+        let (version, new_cols, fk): (i64, Vec<(i64, Option<String>)>, i64) = upgraded
+            .read(|conn| {
+                let version = conn.query_row(
+                    "SELECT MAX(version) FROM schema_migrations WHERE scope = ?1",
+                    [SYNC_SCOPE],
+                    |row| row.get(0),
+                )?;
+                let mut stmt = conn.prepare("SELECT retry_count, date_failed FROM album_files ORDER BY id")?;
+                let cols = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let fk: i64 = conn.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| r.get(0))?;
+                Ok::<_, AppDbError>((version, cols, fk))
+            })
+            .expect("read");
+        upgraded.close().expect("close");
+        eprintln!("rows before={} after={} equal={} version={version} new_cols={new_cols:?} fk_violations={fk}",
+            before.len(), after.len(), before == after);
+        assert_eq!(before, after);
+        assert_eq!(version, SYNC_SCHEMA_V4);
+        assert!(new_cols.iter().all(|(count, failed)| *count == 0 && failed.is_none()));
+
+        let older = AppDb::open(&path, &[core_migrations(), MigrationSet::new(SYNC_SCOPE, V3_ONLY)]);
+        match older {
+            Ok(db) => {
+                db.close().expect("close");
+                panic!("an older build opened the v4 database");
+            }
+            Err(err) => eprintln!("older build refused: {err}"),
+        }
+    }
 }

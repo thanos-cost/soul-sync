@@ -2627,3 +2627,194 @@ async fn delete_of_a_downloaded_album_keeps_its_finished_files() {
     }
     assert!(sibling.exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// INTERROGATE probes (review worktree only)
+// ---------------------------------------------------------------------------------------------
+
+fn interrogate_bindings(h: &Harness) -> Vec<(String, bool)> {
+    h.db.read(|conn| {
+        let mut stmt = conn.prepare(
+            "SELECT local_path, released_at IS NOT NULL FROM staged_bindings ORDER BY local_path",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok::<_, AppDbError>(rows)
+    })
+    .expect("bindings")
+}
+
+#[tokio::test]
+async fn interrogate_remove_while_a_retry_enqueue_is_in_flight() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    // The user presses Remove on the Downloads page while the retry's enqueue is in flight.
+    h.page.delete_download(&sid).await.expect("remove");
+    h.clock.advance_to_next_deadline();
+    cycle.await.expect("task").expect("poll cycle");
+    h.slskd.set_call_delay(SlskdCall::Enqueue, None);
+
+    eprintln!("album status after Remove + poll: {}", h.song(&sid).status);
+    for file in album_file_rows(&h, &sid) {
+        eprintln!(
+            "album file {} status={} retry_count={}",
+            get_name(file.filename.as_str()),
+            file.status,
+            file.retry_count
+        );
+    }
+    let running: Vec<String> = h
+        .slskd
+        .active_transfers()
+        .expect("active")
+        .into_iter()
+        .filter(|row| row.filename == remote)
+        .map(|row| format!("{} {}", row.id.as_str(), row.state))
+        .collect();
+    eprintln!("slskd transfers listed for the removed album's file: {running:?}");
+
+    // Let the orphan transfer finish and poll a few times.
+    let orphan = current_transfer(&h, &remote);
+    h.drive_transfer(
+        &orphan,
+        TransferStep::State(TransferState::Completed(TransferEnd::Succeeded)),
+    );
+    let staged = h.stage("Pablo Honey/02 - Creep.flac", SIZE);
+    for _ in 0..3 {
+        h.clock.advance(Duration::from_secs(10));
+        h.poll_ok().await;
+    }
+    eprintln!(
+        "after the transfer finished: file in staging exists={} bindings={:?} album={}",
+        staged.exists(),
+        interrogate_bindings(&h),
+        h.song(&sid).status
+    );
+    assert!(
+        running.is_empty(),
+        "a retry transfer runs for an album the user removed: {running:?}"
+    );
+}
+
+fn get_name(remote: &str) -> &str {
+    remote.rsplit('\\').next().unwrap_or(remote)
+}
+
+#[tokio::test]
+async fn interrogate_disabled_source_note_against_the_poll() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    set_default_source(&h, false, None);
+    let before = recorded_enqueues(&h).len();
+    h.poll_ok().await;
+    poll_an_hour_later(&h).await;
+    poll_an_hour_later(&h).await;
+    let page = h
+        .store()
+        .get_source_songs(
+            SourcePk::new(99).expect("pk"),
+            &soulsync_sync::songs::SourceSongsQuery::default(),
+        )
+        .expect("source songs");
+    let row = page
+        .songs
+        .into_iter()
+        .find(|row| row.song_id == sid)
+        .expect("album row");
+    eprintln!(
+        "now={} retries enqueued while disabled={} note={:?}",
+        h.clock.now_utc(),
+        recorded_enqueues(&h).len() - before,
+        row.status_note
+    );
+}
+
+#[tokio::test]
+async fn interrogate_rate_limited_retry_enqueue() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    h.slskd.refuse_next_call(
+        SlskdCall::Enqueue,
+        SlskdError::rate_limited(Some(Duration::from_secs(1)), "Too Many Requests"),
+    );
+    let lines = poll_capturing(&h).await;
+    let file = &album_file_rows(&h, &sid)[1];
+    eprintln!(
+        "status={} retry_count={} lines={:#?}",
+        file.status,
+        file.retry_count,
+        lines
+            .iter()
+            .filter(|line| line.contains("album file retry"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+async fn interrogate_crash_between_enqueue_and_record() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    // The poll enqueued the retry and the app died before the record.
+    let lost = h.enqueue(PEER, remote.as_str(), SIZE).await;
+    let before = recorded_enqueues(&h).len();
+    h.poll_ok().await;
+    let file = &album_file_rows(&h, &sid)[1];
+    let listed: Vec<String> = h
+        .slskd
+        .active_transfers()
+        .expect("active")
+        .into_iter()
+        .filter(|row| row.filename == remote)
+        .map(|row| format!("{} {}", row.id.as_str(), row.state))
+        .collect();
+    eprintln!(
+        "lost={} status={} retry_count={} enqueue calls={} listed={listed:?}",
+        lost.as_str(),
+        file.status,
+        file.retry_count,
+        recorded_enqueues(&h).len() - before
+    );
+    h.drive_transfer(
+        &lost,
+        TransferStep::State(TransferState::Completed(TransferEnd::Succeeded)),
+    );
+    h.stage("Pablo Honey/02 - Creep.flac", SIZE);
+    h.poll_ok().await;
+    eprintln!("file after finish: {}", album_file_rows(&h, &sid)[1].status);
+}
+
+#[tokio::test]
+async fn interrogate_old_failed_row_during_the_wait() {
+    let h = Harness::new();
+    let names = ["01 - You.flac", "02 - Creep.flac"];
+    let (sid, ids) = downloading_album(&h, "dc:pablo", &names).await;
+    h.drive_transfer(
+        &ids[0],
+        TransferStep::State(TransferState::Completed(TransferEnd::Succeeded)),
+    );
+    h.stage("Pablo Honey/01 - You.flac", SIZE);
+    fail_transfer(&h, &ids[1]);
+    for _ in 0..3 {
+        h.poll_ok().await;
+        h.clock.advance(Duration::from_secs(10));
+    }
+    let view = h.page.get_downloads().await.expect("downloads");
+    eprintln!(
+        "old failed row removed={} counts={:?} rows={:?} album={}",
+        h.row(&ids[1]).removed,
+        view.counts,
+        view.downloads
+            .iter()
+            .map(|row| (row.basename.clone(), row.category, row.song_id.clone()))
+            .collect::<Vec<_>>(),
+        h.song(&sid).status
+    );
+}
