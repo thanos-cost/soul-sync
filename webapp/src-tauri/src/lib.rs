@@ -27,6 +27,7 @@ use soulsync_core::waveform::WaveformService;
 use soulsync_sync::clock::{Clock, SystemClock};
 use soulsync_sync::logging::RotatingFileWriter;
 use soulsync_sync::manual_search::ManualSearchService;
+use soulsync_sync::pipeline::PipelinePacingConfig;
 use soulsync_sync::runtime::EngineRuntime;
 use soulsync_sync::scheduler::{ScheduleTimeZone, SchedulerIntervals};
 use soulsync_sync::settings::EngineSettings;
@@ -392,6 +393,7 @@ pub(crate) fn run(launch_mode: LaunchMode) {
                     readiness,
                     time_zone: ScheduleTimeZone::SystemLocal,
                     intervals: SchedulerIntervals::default(),
+                    pipeline_pacing: PipelinePacingConfig::default(),
                     launch_origin,
                 })
                 .map_err(std::io::Error::other)?;

@@ -146,11 +146,17 @@ pub const ACTIVE_POLL_INTERVAL: Duration = Duration::from_secs(10);
 /// finished downloads are delivered without waiting for every remaining search to finish.
 pub const MID_RUN_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Gap between the wake settle checks of slskd's login, a few seconds apart.
+/// Gap between two checks of slskd's login, a few seconds apart: the wake settle checks and the
+/// checks every pipeline run makes before its first search.
 pub const WAKE_CHECK_GAP: Duration = Duration::from_secs(5);
 
-/// Consecutive logged-in checks required after wake before any search or catch-up run.
+/// Consecutive logged-in checks required after wake before any search or catch-up run, and by
+/// every pipeline run before its first search.
 pub const WAKE_CHECKS_REQUIRED: u32 = 2;
+
+/// The longest a pipeline run waits for slskd to log in before its first search. A run still
+/// waiting at this limit skips its searches and its transfer poll.
+pub const LOGIN_WAIT_LIMIT: Duration = Duration::from_secs(3 * 60);
 
 /// How long `Scheduler::shutdown` waits for a cancelled run to finish its current step before it
 /// marks the run `interrupted` itself.

@@ -17,10 +17,11 @@
 //! # Stage order of one run
 //!
 //! Open the `pipeline_runs` row; sync each enabled source with `Sources::sync_source_async`
-//! (one failing source is logged and skipped); reset retryable tracks and albums past the 7-day
-//! cooldown; upgrade search loop; pending track loop; pending album loop with a transfer poll
-//! every tenth album; transfer poll; delivery; removal of finished transfers from slskd and
-//! deletion of abandoned staged files (`crate::staging`, at most 20 per run, never a file no
+//! (one failing source is logged and skipped); the login wait, until slskd reports logged in on
+//! two checks in a row one gap apart, for at most 3 minutes; reset retryable tracks and albums
+//! past the 7-day cooldown; upgrade search loop; pending track loop; pending album loop with a
+//! transfer poll every tenth album; transfer poll; delivery; removal of finished transfers from
+//! slskd and deletion of abandoned staged files (`crate::staging`, at most 20 per run, never a file no
 //! staged binding names); `Slskd::cleanup_owned_searches`; finish the row. Every search goes through the shared
 //! `SearchGate` with the numbers in [`PipelinePacingConfig`].
 //!
@@ -36,6 +37,9 @@
 //!   `soulsync_sync::pipeline` target (routed to `engine.log`).
 //! - An unavailable dest root skips delivery, keeps staging files, and ends the run with a
 //!   warning headline, not an error.
+//! - When slskd has not logged in at the end of the login wait, the run skips the retry reset,
+//!   the search loops and the transfer poll, still delivers and cleans up, and ends `completed`
+//!   with a warning headline, not an error.
 
 mod config;
 mod error;

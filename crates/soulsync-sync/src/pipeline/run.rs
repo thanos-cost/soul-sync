@@ -11,6 +11,7 @@ use crate::cancel::CancelToken;
 use crate::delivery::{DeliveryBatchOutcome, DeliveryError, DeliveryOutcome};
 use crate::events::{SyncChange, SyncDomain};
 use crate::logging;
+use crate::slskd::{self, LoginChecks};
 use crate::status::{EngineRunCounts, EngineRunStatus};
 
 use super::search::{LoopReport, Searcher};
@@ -51,6 +52,16 @@ pub(super) async fn run_once(
     run.finish(flow).await
 }
 
+/// How the wait for slskd to log in before the first search ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Login {
+    LoggedIn,
+    /// The login wait limit passed first.
+    NotLoggedIn,
+    /// Sleep, pause or shutdown fired the run's `CancelToken` during the wait.
+    Interrupted,
+}
+
 /// What a run learned on its way, for the counts and the headline.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunSummary {
@@ -63,6 +74,8 @@ pub(super) struct RunSummary {
     pub searched: u64,
     /// Set when delivery was skipped because the dest root is unusable.
     pub dest_warning: Option<&'static str>,
+    /// `true` when slskd did not log in within the login wait limit, so the run searched nothing.
+    pub searches_skipped: bool,
 }
 
 struct Run<'a> {
@@ -83,6 +96,46 @@ impl Run<'_> {
         if self.stop_requested() {
             return Flow::Interrupted;
         }
+        match self.wait_for_login().await {
+            Login::LoggedIn => {
+                if self.search_and_poll().await == Flow::Interrupted {
+                    return Flow::Interrupted;
+                }
+            }
+            // No retry reset either, so no song changes while nothing searches it.
+            Login::NotLoggedIn => self.summary.searches_skipped = true,
+            Login::Interrupted => return Flow::Interrupted,
+        }
+
+        if self.stop_requested() {
+            return Flow::Interrupted;
+        }
+        self.set_stage(PipelineStage::Delivering);
+        match self.deps.delivery.deliver_ready(self.cancel).await {
+            Ok(batch) => self.summary.counts.delivered += delivered_count(&batch),
+            Err(DeliveryError::DestUnavailable { .. }) => {
+                self.summary.dest_warning = Some(DEST_UNAVAILABLE_HEADLINE);
+            }
+            Err(DeliveryError::DestNotConfigured) => {
+                self.summary.dest_warning = Some(DEST_NOT_CONFIGURED_HEADLINE);
+            }
+            Err(err) => self.error("delivery", &err),
+        }
+
+        if self.stop_requested() {
+            return Flow::Interrupted;
+        }
+        self.set_stage(PipelineStage::CleaningUp);
+        // After the delivery: a `DELETE` slskd answers late holds back no file.
+        self.deps.transfers.remove_finished_transfers().await;
+        // Only abandoned staged files go: the staging delete rule (`crate::staging`) keeps every
+        // file no binding names.
+        self.deps.transfers.clean_abandoned_staging().await;
+        Flow::Continue
+    }
+
+    /// Reset retryable songs, run the three search loops, then poll transfers.
+    async fn search_and_poll(&mut self) -> Flow {
         self.reset_retries();
 
         let mut searcher = Searcher::new(self.deps, self.cancel, self.run_id);
@@ -115,31 +168,6 @@ impl Run<'_> {
             Ok(_) => {}
             Err(err) => self.error("transfer-poll", &err),
         }
-
-        if self.stop_requested() {
-            return Flow::Interrupted;
-        }
-        self.set_stage(PipelineStage::Delivering);
-        match self.deps.delivery.deliver_ready(self.cancel).await {
-            Ok(batch) => self.summary.counts.delivered += delivered_count(&batch),
-            Err(DeliveryError::DestUnavailable { .. }) => {
-                self.summary.dest_warning = Some(DEST_UNAVAILABLE_HEADLINE);
-            }
-            Err(DeliveryError::DestNotConfigured) => {
-                self.summary.dest_warning = Some(DEST_NOT_CONFIGURED_HEADLINE);
-            }
-            Err(err) => self.error("delivery", &err),
-        }
-
-        if self.stop_requested() {
-            return Flow::Interrupted;
-        }
-        self.set_stage(PipelineStage::CleaningUp);
-        // After the delivery: a `DELETE` slskd answers late holds back no file.
-        self.deps.transfers.remove_finished_transfers().await;
-        // Only abandoned staged files go: the staging delete rule (`crate::staging`) keeps every
-        // file no binding names.
-        self.deps.transfers.clean_abandoned_staging().await;
         Flow::Continue
     }
 
@@ -210,6 +238,43 @@ impl Run<'_> {
         self.emit(SyncChange::new([SyncDomain::Sources, SyncDomain::Songs]))
             .await;
         flow
+    }
+
+    /// Wait until slskd reports logged in on the scheduler's checks in a row, one gap apart, for
+    /// at most the login wait limit. A cancel ends the wait at once.
+    async fn wait_for_login(&self) -> Login {
+        let pacing = self.deps.pacing;
+        let checks = LoginChecks {
+            required: pacing.login_checks_required,
+            gap: pacing.login_check_gap,
+        };
+        let run_id = self.run_id;
+        let mut waited = false;
+        let login = {
+            let logged_in =
+                slskd::wait_for_login(&*self.deps.slskd, &*self.deps.clock, checks, |cause| {
+                    if !waited {
+                        waited = true;
+                        tracing::info!(
+                            target: LOG_TARGET,
+                            run_id,
+                            cause = %cause,
+                            "run waits for slskd to log in before searching"
+                        );
+                    }
+                });
+            // A cancel wins over a login, and a login at the limit still counts.
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => Login::Interrupted,
+                () = logged_in => Login::LoggedIn,
+                () = self.deps.clock.sleep(pacing.login_wait_limit) => Login::NotLoggedIn,
+            }
+        };
+        if waited && login == Login::LoggedIn {
+            tracing::info!(target: LOG_TARGET, run_id, "slskd logged in, run searches");
+        }
+        login
     }
 
     fn reset_retries(&mut self) {
@@ -355,6 +420,7 @@ impl Run<'_> {
 }
 
 const INTERRUPTED_HEADLINE: &str = "Run interrupted before it finished";
+const SEARCHES_SKIPPED_HEADLINE: &str = "slskd not logged in to Soulseek, searches skipped";
 const DEST_UNAVAILABLE_HEADLINE: &str =
     "Dest root unavailable, delivery skipped and files kept in staging";
 const DEST_NOT_CONFIGURED_HEADLINE: &str =
@@ -369,6 +435,12 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
         return (
             "Pipeline error, check logs for details".to_string(),
             HeadlineLevel::Error,
+        );
+    }
+    if summary.searches_skipped {
+        return (
+            SEARCHES_SKIPPED_HEADLINE.to_string(),
+            HeadlineLevel::Warning,
         );
     }
     if let Some(warning) = summary.dest_warning {

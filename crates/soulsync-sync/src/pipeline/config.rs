@@ -5,6 +5,9 @@ use crate::pacing;
 /// The pacing and limit numbers one pipeline run uses. [`Default`] takes every value from
 /// [`crate::pacing`], which cites the line of the legacy setup for each. Tests keep the defaults and move a
 /// `FakeClock` instead of shrinking them.
+///
+/// The three `login_*` values have no legacy line: they pace the login wait before a run's first
+/// search, which uses the scheduler's wake checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PipelinePacingConfig {
     pub no_match_delay: Duration,
@@ -23,6 +26,9 @@ pub struct PipelinePacingConfig {
     pub mid_run_poll_interval: Duration,
     pub retry_cooldown_days: u32,
     pub upgrade_check_cooldown_days: u32,
+    pub login_checks_required: u32,
+    pub login_check_gap: Duration,
+    pub login_wait_limit: Duration,
 }
 
 impl Default for PipelinePacingConfig {
@@ -44,6 +50,9 @@ impl Default for PipelinePacingConfig {
             mid_run_poll_interval: pacing::MID_RUN_POLL_INTERVAL,
             retry_cooldown_days: pacing::RETRY_COOLDOWN_DAYS,
             upgrade_check_cooldown_days: pacing::UPGRADE_CHECK_COOLDOWN_DAYS,
+            login_checks_required: pacing::WAKE_CHECKS_REQUIRED,
+            login_check_gap: pacing::WAKE_CHECK_GAP,
+            login_wait_limit: pacing::LOGIN_WAIT_LIMIT,
         }
     }
 }
@@ -71,5 +80,8 @@ mod tests {
         assert_eq!(config.mid_run_poll_interval, Duration::from_secs(60));
         assert_eq!(config.retry_cooldown_days, 7);
         assert_eq!(config.upgrade_check_cooldown_days, 7);
+        assert_eq!(config.login_checks_required, 2);
+        assert_eq!(config.login_check_gap, Duration::from_secs(5));
+        assert_eq!(config.login_wait_limit, Duration::from_secs(180));
     }
 }
