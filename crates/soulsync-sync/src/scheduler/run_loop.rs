@@ -10,6 +10,7 @@ use tokio::sync::OwnedMutexGuard;
 use tracing::instrument::WithSubscriber as _;
 
 use crate::pipeline::{PipelineRunStatus, RunTrigger};
+use crate::slskd::{self, LoginChecks};
 
 use super::shared::{emit_activity_change, Call, Shared, State};
 use super::{schedule, PowerEvent, PowerEventError, SchedulerError, SchedulerExit};
@@ -261,20 +262,14 @@ fn on_pause_change(shared: &Shared, paused: bool, asleep: bool) -> Gate<'_> {
 /// apart. A connection that went stale during sleep fails a check and starts the count again.
 async fn wait_for_login(shared: &Shared) {
     let intervals = shared.deps.intervals;
-    let mut passes = 0;
-    loop {
-        match shared.deps.slskd.ensure_ready().await {
-            Ok(_) => passes += 1,
-            Err(error) => {
-                passes = 0;
-                tracing::debug!(cause = %error, "slskd is not logged in yet");
-            }
-        }
-        if passes >= intervals.wake_checks_required.max(1) {
-            return;
-        }
-        shared.deps.clock.sleep(intervals.wake_check_gap).await;
-    }
+    let checks = LoginChecks {
+        required: intervals.wake_checks_required,
+        gap: intervals.wake_check_gap,
+    };
+    slskd::wait_for_login(&*shared.deps.slskd, &*shared.deps.clock, checks, |error| {
+        tracing::debug!(cause = %error, "slskd is not logged in yet");
+    })
+    .await;
 }
 
 async fn settled(gate: &mut Gate<'_>) {

@@ -26,6 +26,7 @@ pub enum RunTrigger {
 pub enum PipelineStage {
     Starting,
     SyncingSources,
+    WaitingForLogin,
     ResettingRetries,
     SearchingUpgrades,
     SearchingTracks,
@@ -40,6 +41,7 @@ impl PipelineStage {
         match self {
             Self::Starting => "Starting pipeline...",
             Self::SyncingSources => "Syncing sources...",
+            Self::WaitingForLogin => "Waiting for slskd to log in...",
             Self::ResettingRetries => "Retrying not_found songs...",
             Self::SearchingUpgrades => "Searching upgrades...",
             Self::SearchingTracks => "Searching tracks...",

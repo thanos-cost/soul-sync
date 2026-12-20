@@ -28,6 +28,7 @@
 
 mod gate;
 mod http;
+mod login;
 mod memory;
 mod types;
 
@@ -37,6 +38,7 @@ use std::time::Duration;
 
 pub use gate::SearchGate;
 pub use http::{HttpSlskd, HttpSlskdConfig};
+pub(crate) use login::{wait_for_login, LoginChecks};
 pub use memory::{InMemorySlskd, RecordedEnqueue, RecordedRemoval, SlskdCall, TransferStep};
 pub use types::{
     BrowseDirectory, BrowseFile, BrowseResponse, DownloadTransfer, EnqueueFileRequest,

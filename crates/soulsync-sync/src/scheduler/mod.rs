@@ -101,8 +101,8 @@ impl Default for SchedulerIntervals {
     fn default() -> Self {
         Self {
             active_poll: pacing::ACTIVE_POLL_INTERVAL,
-            wake_check_gap: pacing::WAKE_CHECK_GAP,
-            wake_checks_required: pacing::WAKE_CHECKS_REQUIRED,
+            wake_check_gap: pacing::LOGIN_CHECK_GAP,
+            wake_checks_required: pacing::LOGIN_CHECKS_REQUIRED,
             shutdown_grace: pacing::SHUTDOWN_GRACE,
         }
     }

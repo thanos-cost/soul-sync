@@ -11,6 +11,7 @@ use crate::cancel::CancelToken;
 use crate::delivery::{DeliveryBatchOutcome, DeliveryError, DeliveryOutcome};
 use crate::events::{SyncChange, SyncDomain};
 use crate::logging;
+use crate::slskd::{self, LoginChecks};
 use crate::status::{EngineRunCounts, EngineRunStatus};
 
 use super::search::{LoopReport, Searcher};
@@ -51,18 +52,26 @@ pub(super) async fn run_once(
     run.finish(flow).await
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Login {
+    LoggedIn,
+    LimitReached,
+    Interrupted,
+}
+
 /// What a run learned on its way, for the counts and the headline.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunSummary {
     pub counts: EngineRunCounts,
-    /// `true` once any `pipeline run error` line was written for this run.
     pub errors: bool,
+    pub song_failures: u64,
     /// Enabled sources that returned no songs and hold no memberships.
     pub zero_song_sources: Vec<String>,
-    /// Tracks and albums whose search finished (match or not).
+    /// Tracks and albums not found, deferred at the queue cap, or queued.
     pub searched: u64,
     /// Set when delivery was skipped because the dest root is unusable.
     pub dest_warning: Option<&'static str>,
+    pub searches_skipped: bool,
 }
 
 struct Run<'a> {
@@ -83,37 +92,14 @@ impl Run<'_> {
         if self.stop_requested() {
             return Flow::Interrupted;
         }
-        self.reset_retries();
-
-        let mut searcher = Searcher::new(self.deps, self.cancel, self.run_id);
-        let stages = [
-            PipelineStage::SearchingUpgrades,
-            PipelineStage::SearchingTracks,
-            PipelineStage::SearchingAlbums,
-        ];
-        for stage in stages {
-            if self.stop_requested() {
-                return Flow::Interrupted;
+        match wait_for_login(self.deps, self.cancel, self.run_id).await {
+            Login::LoggedIn => {
+                if self.search_and_poll().await == Flow::Interrupted {
+                    return Flow::Interrupted;
+                }
             }
-            self.set_stage(stage);
-            let report = match stage {
-                PipelineStage::SearchingUpgrades => searcher.upgrade_loop().await,
-                PipelineStage::SearchingTracks => searcher.track_loop().await,
-                _ => searcher.album_loop().await,
-            };
-            if self.absorb(report) == Flow::Interrupted {
-                return Flow::Interrupted;
-            }
-        }
-
-        if self.stop_requested() {
-            return Flow::Interrupted;
-        }
-        self.set_stage(PipelineStage::CheckingDownloads);
-        match self.deps.transfers.poll_before_removing(self.cancel).await {
-            Ok(poll) if poll.cancelled => return Flow::Interrupted,
-            Ok(_) => {}
-            Err(err) => self.error("transfer-poll", &err),
+            Login::LimitReached => self.summary.searches_skipped = true,
+            Login::Interrupted => return Flow::Interrupted,
         }
 
         if self.stop_requested() {
@@ -140,6 +126,45 @@ impl Run<'_> {
         // Only abandoned staged files go: the staging delete rule (`crate::staging`) keeps every
         // file no binding names.
         self.deps.transfers.clean_abandoned_staging().await;
+        Flow::Continue
+    }
+
+    async fn search_and_poll(&mut self) -> Flow {
+        self.reset_retries();
+
+        let mut searcher = Searcher::new(self.deps, self.cancel, self.run_id);
+        let stages = [
+            PipelineStage::SearchingUpgrades,
+            PipelineStage::SearchingTracks,
+            PipelineStage::SearchingAlbums,
+        ];
+        for stage in stages {
+            if self.stop_requested() {
+                return Flow::Interrupted;
+            }
+            self.set_stage(stage);
+            let report = match stage {
+                PipelineStage::SearchingUpgrades => searcher.upgrade_loop().await,
+                PipelineStage::SearchingTracks => searcher.track_loop().await,
+                _ => searcher.album_loop().await,
+            };
+            if self.absorb(report) == Flow::Interrupted {
+                return Flow::Interrupted;
+            }
+            if self.summary.searches_skipped {
+                return Flow::Continue;
+            }
+        }
+
+        if self.stop_requested() {
+            return Flow::Interrupted;
+        }
+        self.set_stage(PipelineStage::CheckingDownloads);
+        match self.deps.transfers.poll_before_removing(self.cancel).await {
+            Ok(poll) if poll.cancelled => return Flow::Interrupted,
+            Ok(_) => {}
+            Err(err) => self.error("transfer-poll", &err),
+        }
         Flow::Continue
     }
 
@@ -246,6 +271,8 @@ impl Run<'_> {
         self.summary.counts.delivered += report.delivered;
         self.summary.searched += report.searched;
         self.summary.errors |= report.errors;
+        self.summary.searches_skipped |= report.searches_skipped;
+        self.summary.song_failures += report.song_failures;
         if report.interrupted {
             Flow::Interrupted
         } else {
@@ -332,14 +359,7 @@ impl Run<'_> {
         let current = EngineRunStatus::new(stage.display_text())
             .with_run(self.run_id, self.started_text.clone())
             .with_counts(self.summary.counts);
-        if let Err(err) = self.deps.status.set_current_run(Some(current)) {
-            tracing::warn!(
-                target: LOG_TARGET,
-                run_id = self.run_id,
-                cause = %err,
-                "updating the current run stage failed"
-            );
-        }
+        show_run(self.deps, self.run_id, current);
     }
 
     async fn emit(&self, change: SyncChange) {
@@ -354,7 +374,72 @@ impl Run<'_> {
     }
 }
 
+pub(super) async fn wait_for_login(
+    deps: &PipelineDeps,
+    cancel: &CancelToken,
+    run_id: i64,
+) -> Login {
+    let pacing = deps.pacing;
+    let checks = LoginChecks {
+        required: pacing.login_checks_required,
+        gap: pacing.login_check_gap,
+    };
+    let mut waited = false;
+    let login = {
+        let logged_in = slskd::wait_for_login(&*deps.slskd, &*deps.clock, checks, |cause| {
+            if !waited {
+                waited = true;
+                tracing::info!(
+                    target: LOG_TARGET,
+                    run_id,
+                    cause = %cause,
+                    "run waits for slskd to log in"
+                );
+                if let Some(mut waiting) = shown_run(deps) {
+                    waiting.stage = PipelineStage::WaitingForLogin.display_text().to_string();
+                    show_run(deps, run_id, waiting);
+                }
+            }
+        });
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Login::Interrupted,
+            () = logged_in => Login::LoggedIn,
+            () = deps.clock.sleep(pacing.login_wait_limit) => Login::LimitReached,
+        }
+    };
+    match login {
+        Login::LoggedIn if waited => {
+            tracing::info!(target: LOG_TARGET, run_id, "slskd logged in, run searches");
+        }
+        Login::LimitReached => tracing::warn!(
+            target: LOG_TARGET,
+            run_id,
+            limit_secs = pacing.login_wait_limit.as_secs(),
+            "slskd did not log in within the login wait limit, run skips the rest of its searches"
+        ),
+        _ => {}
+    }
+    login
+}
+
+pub(super) fn shown_run(deps: &PipelineDeps) -> Option<EngineRunStatus> {
+    deps.status.snapshot().ok()?.current_run().cloned()
+}
+
+pub(super) fn show_run(deps: &PipelineDeps, run_id: i64, run: EngineRunStatus) {
+    if let Err(err) = deps.status.set_current_run(Some(run)) {
+        tracing::warn!(
+            target: LOG_TARGET,
+            run_id,
+            cause = %err,
+            "updating the current run stage failed"
+        );
+    }
+}
+
 const INTERRUPTED_HEADLINE: &str = "Run interrupted before it finished";
+const SEARCHES_SKIPPED_HEADLINE: &str = "slskd not logged in to Soulseek, searches skipped";
 const DEST_UNAVAILABLE_HEADLINE: &str =
     "Dest root unavailable, delivery skipped and files kept in staging";
 const DEST_NOT_CONFIGURED_HEADLINE: &str =
@@ -363,16 +448,36 @@ const DEST_NOT_CONFIGURED_HEADLINE: &str =
 /// The run's headline and level, in the legacy setup's order of precedence
 /// (`automator/main.py` `run_pipeline`). The legacy setup's `success` level is `info` here.
 pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
-    let queued = summary.counts.downloads_queued;
-    let new_songs = summary.counts.new_songs;
     if summary.errors {
         return (
             "Pipeline error, check logs for details".to_string(),
             HeadlineLevel::Error,
         );
     }
+    let failures = summary.song_failures;
+    let failed = || format!("{failures} song{} failed, check logs", plural(failures));
+    match (outcome_headline(summary), failures) {
+        (Some(outcome), 0) => outcome,
+        (Some((outcome, _)), _) => (format!("{outcome}. {}", failed()), HeadlineLevel::Warning),
+        (None, 0) => (
+            "All clear, no new songs or downloads".to_string(),
+            HeadlineLevel::Info,
+        ),
+        (None, _) => (failed(), HeadlineLevel::Warning),
+    }
+}
+
+fn outcome_headline(summary: &RunSummary) -> Option<(String, HeadlineLevel)> {
+    let queued = summary.counts.downloads_queued;
+    let new_songs = summary.counts.new_songs;
+    if summary.searches_skipped {
+        return Some((
+            SEARCHES_SKIPPED_HEADLINE.to_string(),
+            HeadlineLevel::Warning,
+        ));
+    }
     if let Some(warning) = summary.dest_warning {
-        return (warning.to_string(), HeadlineLevel::Warning);
+        return Some((warning.to_string(), HeadlineLevel::Warning));
     }
     if !summary.zero_song_sources.is_empty() {
         let names = summary
@@ -382,36 +487,34 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        return (
+        return Some((
             format!("{names} returned 0 songs, check configuration"),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if summary.searched > 0 && queued == 0 {
-        return (
+        return Some((
             format!(
-                "Searched {} songs, none found on Soulseek",
-                summary.searched
+                "Searched {} song{}, none found on Soulseek",
+                summary.searched,
+                plural(summary.searched)
             ),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if queued > 0 {
-        return (
+        return Some((
             format!("Queued {queued} new download{}", plural(queued)),
             HeadlineLevel::Info,
-        );
+        ));
     }
     if new_songs > 0 {
-        return (
+        return Some((
             format!("Parsed {new_songs} new song{}", plural(new_songs)),
             HeadlineLevel::Info,
-        );
+        ));
     }
-    (
-        "All clear, no new songs or downloads".to_string(),
-        HeadlineLevel::Info,
-    )
+    None
 }
 
 fn plural(count: u64) -> &'static str {
