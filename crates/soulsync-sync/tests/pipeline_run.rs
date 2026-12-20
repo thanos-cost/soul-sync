@@ -5349,15 +5349,30 @@ async fn album_with_a_file_waiting_for_a_retry(
             .expect("finish");
         finished.push(h.stage(transfer.filename.as_str(), transfer.size));
     }
-    h.slskd
-        .drive_transfer(
-            &failing.id,
-            TransferStep::Fail {
-                end: TransferEnd::Aborted,
-                exception: "Transfer aborted: size".to_string(),
-            },
-        )
-        .expect("fail");
+    for attempt in 1..=3u64 {
+        if attempt > 1 {
+            h.slskd
+                .drive_transfer(&failing.id, TransferStep::RetryWait)
+                .expect("retry wait");
+        }
+        h.slskd
+            .drive_transfer(
+                &failing.id,
+                TransferStep::Progress {
+                    bytes_transferred: failing.size * 85 / 100,
+                },
+            )
+            .expect("progress");
+        h.slskd
+            .drive_transfer(
+                &failing.id,
+                TransferStep::Fail {
+                    end: TransferEnd::Errored,
+                    exception: "Unable to read data from the transport connection: Connection reset by peer.".to_string(),
+                },
+            )
+            .expect("fail");
+    }
     a_poll_interval_later(&h);
     let (outcome, lines) = h.run().await;
     let failed_at = h.clock.now_utc();

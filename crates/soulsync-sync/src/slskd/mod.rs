@@ -263,22 +263,30 @@ pub(crate) async fn enqueue_track_file(
     if outcome.skipped_count == 0 {
         return Ok(size);
     }
-    let rows = match slskd.get_downloads(false).await {
-        Ok(rows) => rows,
+    let shared = match in_progress_download(slskd, username, filename).await {
+        Ok(shared) => shared,
         Err(err) => {
             tracing::debug!(peer = %username, cause = %err, "could not read the transfer an enqueue shares");
             return Ok(size);
         }
     };
-    let shared = rows.iter().find(|row| {
+    Ok(shared
+        .and_then(|row| std::num::NonZeroU64::new(row.size))
+        .unwrap_or(size))
+}
+
+/// The queued or in-progress transfer slskd lists for `(username, filename)`, if any.
+pub(crate) async fn in_progress_download(
+    slskd: &dyn Slskd,
+    username: &PeerUsername,
+    filename: &RemotePath,
+) -> Result<Option<DownloadTransfer>, SlskdError> {
+    Ok(slskd.get_downloads(false).await?.into_iter().find(|row| {
         !row.removed
             && row.username == *username
             && row.filename == *filename
             && is_active_download_state(&row.state)
-    });
-    Ok(shared
-        .and_then(|row| std::num::NonZeroU64::new(row.size))
-        .unwrap_or(size))
+    }))
 }
 
 /// Normalize every file path in a peer browse response with [`join_slskd_path`].

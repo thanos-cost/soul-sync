@@ -14,8 +14,8 @@ use crate::events::{DownloadsProgressSnapshot, SyncChange, SyncDomain};
 use crate::pacing;
 use crate::search_strategy::{get_basename, SelectedCandidate};
 use crate::slskd::{
-    enqueue_track_file, is_terminal_state, DownloadTransfer, EnqueueFileRequest, PeerUsername,
-    RemotePath, SlskdError, TransferId, UnavailableReason,
+    enqueue_track_file, in_progress_download, is_terminal_state, DownloadTransfer,
+    EnqueueFileRequest, PeerUsername, RemotePath, SlskdError, TransferId, UnavailableReason,
 };
 use crate::songs::{
     AlbumFileId, AlbumFileRecord, AlbumFileRetry, AlbumFileStatus, QueueTrackSelection, SearchMode,
@@ -258,7 +258,7 @@ fn is_peer_refusal(err: &SlskdError) -> bool {
         SlskdError::Unavailable {
             reason: UnavailableReason::HttpStatus(_),
             ..
-        } | SlskdError::PeerNotFound { .. }
+        } | SlskdError::Rejected { .. }
     )
 }
 
@@ -1497,89 +1497,123 @@ impl Cycle<'_> {
             return Ok(AlbumFileRetried::LeftDue);
         };
         let file_name = get_basename(file.filename.as_str());
-        match self
+        let cause = match self
             .enqueue_again(&file.slsk_username, &file.filename, size)
             .await
         {
-            Ok(enqueued) => match self.deps.lifecycle.retry_album_file(file.id) {
-                Ok(retry) => {
-                    self.songs_changed = true;
-                    for row in enqueued {
-                        self.claimed.insert(row.id.clone());
-                        self.index
-                            .insert((row.username.clone(), row.filename.clone()), row);
+            Ok(enqueued) if enqueued.iter().any(|row| row.filename == file.filename) => {
+                return self.record_album_file_retry(album, file, enqueued).await;
+            }
+            Ok(_) => {
+                match in_progress_download(
+                    self.deps.slskd.as_ref(),
+                    &file.slsk_username,
+                    &file.filename,
+                )
+                .await
+                {
+                    Ok(Some(_)) => {
+                        return self.record_album_file_retry(album, file, Vec::new()).await;
                     }
-                    tracing::info!(
-                        song_id = %album.source_id,
-                        peer = %file.slsk_username,
-                        file = %file_name,
-                        retry,
-                        of = pacing::ALBUM_FILE_RETRIES,
-                        "album file retry enqueued"
-                    );
-                    Ok(AlbumFileRetried::Enqueued)
-                }
-                Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
-                    for row in &enqueued {
-                        self.claimed.insert(row.id.clone());
-                        self.cancel_transfer(row).await;
-                    }
-                    tracing::debug!(
-                        song_id = %album.source_id,
-                        file = %file_name,
-                        "album file retry cancelled: the album no longer downloads the file"
-                    );
-                    Ok(AlbumFileRetried::AlbumChanged)
-                }
-                Err(err) => Err(err.into()),
-            },
-            Err(cause) => {
-                if !is_peer_refusal(&cause) {
-                    tracing::debug!(
-                        song_id = %album.source_id,
-                        file = %file_name,
-                        cause = %cause,
-                        "album file retry not enqueued: the request did not reach the peer"
-                    );
-                    return Ok(AlbumFileRetried::LeftDue);
-                }
-                // slskd answers HTTP 500 both for a lost login and for a peer it cannot reach,
-                // so one more server state read tells them apart.
-                let logged_in = match self.deps.slskd.server_state().await {
-                    Ok(state) => state.is_connected && state.is_logged_in,
+                    Ok(None) => "slskd listed the file as failed in its enqueue answer".to_string(),
                     Err(err) => {
-                        tracing::debug!(cause = %err, "slskd server state unavailable");
-                        false
+                        tracing::debug!(
+                            song_id = %album.source_id,
+                            file = %file_name,
+                            cause = %err,
+                            "album file retry not enqueued: slskd did not say whether the file is in progress"
+                        );
+                        return Ok(AlbumFileRetried::LeftDue);
                     }
-                };
-                if !logged_in {
-                    tracing::debug!(
-                        song_id = %album.source_id,
-                        file = %file_name,
-                        cause = %cause,
-                        "album file retry not enqueued: slskd is not logged in"
-                    );
-                    return Ok(AlbumFileRetried::LeftDue);
                 }
-                let retry = match self.deps.lifecycle.refuse_album_file_retry(file.id) {
-                    Ok(retry) => retry,
-                    Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
-                        return Ok(AlbumFileRetried::AlbumChanged)
-                    }
-                    Err(err) => return Err(err.into()),
-                };
+            }
+            Err(cause) if !is_peer_refusal(&cause) => {
+                tracing::debug!(
+                    song_id = %album.source_id,
+                    file = %file_name,
+                    cause = %cause,
+                    "album file retry not enqueued: the request did not reach the peer"
+                );
+                return Ok(AlbumFileRetried::LeftDue);
+            }
+            Err(cause) => cause.to_string(),
+        };
+        // slskd answers HTTP 500 both for a lost login and for a peer it cannot reach,
+        // so one more server state read tells them apart.
+        let logged_in = match self.deps.slskd.server_state().await {
+            Ok(state) => state.is_connected && state.is_logged_in,
+            Err(err) => {
+                tracing::debug!(cause = %err, "slskd server state unavailable");
+                false
+            }
+        };
+        if !logged_in {
+            tracing::debug!(
+                song_id = %album.source_id,
+                file = %file_name,
+                cause = %cause,
+                "album file retry not enqueued: slskd is not logged in"
+            );
+            return Ok(AlbumFileRetried::LeftDue);
+        }
+        let retry = match self.deps.lifecycle.refuse_album_file_retry(file.id) {
+            Ok(retry) => retry,
+            Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
+                return Ok(AlbumFileRetried::AlbumChanged)
+            }
+            Err(err) => return Err(err.into()),
+        };
+        self.songs_changed = true;
+        tracing::warn!(
+            song_id = %album.source_id,
+            peer = %file.slsk_username,
+            file = %file_name,
+            retry,
+            of = pacing::ALBUM_FILE_RETRIES,
+            cause = %cause,
+            "album file retry refused"
+        );
+        Ok(AlbumFileRetried::Refused)
+    }
+
+    async fn record_album_file_retry(
+        &mut self,
+        album: &SongRecord,
+        file: &AlbumFileRecord,
+        enqueued: Vec<DownloadTransfer>,
+    ) -> Result<AlbumFileRetried, TransferError> {
+        let file_name = get_basename(file.filename.as_str());
+        match self.deps.lifecycle.retry_album_file(file.id) {
+            Ok(retry) => {
                 self.songs_changed = true;
-                tracing::warn!(
+                for row in enqueued {
+                    self.claimed.insert(row.id.clone());
+                    self.index
+                        .insert((row.username.clone(), row.filename.clone()), row);
+                }
+                tracing::info!(
                     song_id = %album.source_id,
                     peer = %file.slsk_username,
                     file = %file_name,
                     retry,
                     of = pacing::ALBUM_FILE_RETRIES,
-                    cause = %cause,
-                    "album file retry refused"
+                    "album file retry enqueued"
                 );
-                Ok(AlbumFileRetried::Refused)
+                Ok(AlbumFileRetried::Enqueued)
             }
+            Err(SongError::AlbumFileNotFound(_) | SongError::WrongSongStatus { .. }) => {
+                for row in &enqueued {
+                    self.claimed.insert(row.id.clone());
+                    self.cancel_transfer(row).await;
+                }
+                tracing::debug!(
+                    song_id = %album.source_id,
+                    file = %file_name,
+                    "album file retry cancelled: the album no longer downloads the file"
+                );
+                Ok(AlbumFileRetried::AlbumChanged)
+            }
+            Err(err) => Err(err.into()),
         }
     }
 

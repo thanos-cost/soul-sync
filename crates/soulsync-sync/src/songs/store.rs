@@ -725,6 +725,7 @@ struct RawSourceSongRow {
     /// Filled after the row is read, from the membership's live delivered album files.
     live_album_folder: Option<String>,
     failed_album_files: Vec<AlbumFileRecord>,
+    has_active_source: bool,
 }
 
 impl RawSourceSongRow {
@@ -750,6 +751,7 @@ impl RawSourceSongRow {
             failed_peers_json: row.get(17)?,
             live_album_folder: None,
             failed_album_files: Vec::new(),
+            has_active_source: false,
         })
     }
 
@@ -774,6 +776,7 @@ impl RawSourceSongRow {
             .transpose()?;
         let status = SongStatus::parse(&self.status)?;
         let status_note = match (search_mode, status) {
+            _ if !self.has_active_source => None,
             (SearchMode::Album, SongStatus::New) => {
                 album_search_note(self.search_attempts, self.failed_peers_json.as_deref())?
             }
@@ -807,6 +810,12 @@ impl RawSourceSongRow {
 }
 
 fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusNote> {
+    if failed_files
+        .iter()
+        .any(|file| file.retry() == Some(AlbumFileRetry::UsedUp))
+    {
+        return None;
+    }
     let (not_before, _, retry) = failed_files
         .iter()
         .filter_map(|file| match file.retry() {
@@ -2559,20 +2568,23 @@ impl SongStore {
                     .collect::<Result<Vec<_>, _>>()?;
                 raw.live_album_folder = live_album_folder(&live_files);
             }
+            let mut active_source_stmt = conn.prepare(&format!(
+                "SELECT {ACTIVE_SOURCE_EXISTS_SQL} FROM songs WHERE source_id = ?1"
+            ))?;
             let mut failed_files_stmt = conn.prepare(&format!(
                 "SELECT {ALBUM_FILE_SELECT_COLUMNS}
                  FROM album_files
-                 WHERE source_id = ?1 AND status = 'failed'
-                   AND EXISTS (
-                       SELECT 1 FROM songs
-                       WHERE songs.source_id = album_files.source_id
-                         AND {ACTIVE_SOURCE_EXISTS_SQL}
-                   )"
+                 WHERE source_id = ?1 AND status = 'failed'"
             ))?;
-            for raw in raw_rows.iter_mut().filter(|raw| {
-                raw.search_mode == SearchMode::Album.as_str()
-                    && raw.status == SongStatus::Downloading.as_str()
-            }) {
+            for raw in raw_rows
+                .iter_mut()
+                .filter(|raw| raw.search_mode == SearchMode::Album.as_str())
+            {
+                raw.has_active_source =
+                    active_source_stmt.query_row([&raw.song_id], |row| row.get(0))?;
+                if !raw.has_active_source || raw.status != SongStatus::Downloading.as_str() {
+                    continue;
+                }
                 raw.failed_album_files = failed_files_stmt
                     .query_map([&raw.song_id], RawAlbumFileRow::from_row)?
                     .collect::<Result<Vec<_>, _>>()?
@@ -5731,8 +5743,6 @@ mod tests {
                       'failed', '2026-12-19T12:40:00Z', NULL, 1, '2026-12-19T13:10:00Z'),
                      ('dc:album', 'housemuzique007', '@@p\\LNB\\04.flac', 1000, 'flac',
                       'queued', '2026-12-19T13:00:00Z', NULL, 0, NULL),
-                     ('dc:album', 'housemuzique007', '@@p\\LNB\\05.flac', 1000, 'flac',
-                      'failed', '2026-12-19T12:00:00Z', NULL, 3, '2026-12-19T12:50:00Z'),
                      ('dc:used-up', 'housemuzique007', '@@p\\Amber\\01.flac', 1000, 'flac',
                       'failed', '2026-12-19T13:00:00Z', NULL, 3, '2026-12-19T13:20:00Z')",
                     [],
@@ -5744,13 +5754,87 @@ mod tests {
         assert_eq!(
             status_note_of(&store, src, "dc:album"),
             Some(SongStatusNote::AlbumFileRetry {
-                failed_files: 3,
+                failed_files: 2,
                 retry: 2,
                 retry_limit: 3,
                 not_before: "2026-12-19T14:10:00Z".to_string(),
             })
         );
         assert_eq!(status_note_of(&store, src, "dc:used-up"), None);
+    }
+
+    fn seed_downloading_album_files(store: &SongStore, rows: &str) {
+        store
+            .db
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE songs SET status = 'downloading', slsk_username = 'housemuzique007'
+                     WHERE source_id = 'dc:album'",
+                    [],
+                )?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO album_files (source_id, slsk_username, filename, size,
+                             extension, status, date_queued, date_downloaded, retry_count,
+                             date_failed)
+                         VALUES {rows}"
+                    ),
+                    [],
+                )?;
+                Ok::<_, AppDbError>(())
+            })
+            .expect("seed album files");
+    }
+
+    #[test]
+    fn a_downloading_album_with_a_file_that_used_all_its_retries_carries_no_album_file_retry_note()
+    {
+        let (store, src) = status_note_fixture(1, None);
+        seed_downloading_album_files(
+            &store,
+            "('dc:album', 'housemuzique007', '@@p\\LNB\\01.flac', 1000, 'flac',
+              'failed', '2026-12-19T13:00:00Z', NULL, 0, '2026-12-19T13:30:00Z'),
+             ('dc:album', 'housemuzique007', '@@p\\LNB\\02.flac', 1000, 'flac',
+              'failed', '2026-12-19T12:00:00Z', NULL, 3, '2026-12-19T12:50:00Z')",
+        );
+        assert_eq!(status_note_of(&store, src, "dc:album"), None);
+    }
+
+    fn set_source_state(store: &SongStore, src: SourcePk, enabled: bool, deleted_at: Option<&str>) {
+        store
+            .db
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE sources SET enabled = ?1, deleted_at = ?2 WHERE id = ?3",
+                    params![i64::from(enabled), deleted_at, src.get()],
+                )?;
+                Ok::<_, AppDbError>(())
+            })
+            .expect("update source");
+    }
+
+    #[test]
+    fn an_album_with_no_active_source_carries_no_status_note() {
+        for (enabled, deleted_at) in [(false, None), (true, Some("2026-12-19T12:00:00Z"))] {
+            let (store, src) = status_note_fixture(2, Some("[\"housemuzique007\"]"));
+            set_source_state(&store, src, enabled, deleted_at);
+            assert_eq!(
+                status_note_of(&store, src, "dc:album"),
+                None,
+                "new album, enabled {enabled}, deleted {deleted_at:?}"
+            );
+
+            seed_downloading_album_files(
+                &store,
+                "('dc:album', 'housemuzique007', '@@p\\LNB\\01.flac', 1000, 'flac',
+                  'failed', '2026-12-19T13:00:00Z', NULL, 0, '2026-12-19T13:30:00Z')",
+            );
+            assert_eq!(
+                status_note_of(&store, src, "dc:album"),
+                None,
+                "downloading album, enabled {enabled}, deleted {deleted_at:?}"
+            );
+        }
     }
 
     #[test]

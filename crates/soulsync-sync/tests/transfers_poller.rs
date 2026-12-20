@@ -1621,9 +1621,14 @@ async fn a_retry_enqueue_error_that_does_not_come_from_the_peer_is_not_used() {
     let errors = [
         SlskdError::rate_limited(Some(Duration::from_secs(1)), "Too Many Requests"),
         SlskdError::unavailable(UnavailableReason::TimedOut, "timed out"),
-        SlskdError::Rejected {
-            status: Some(400),
-            detail: "bad request".to_string(),
+        SlskdError::unavailable(UnavailableReason::Unreachable, "connection refused"),
+        SlskdError::unavailable(
+            UnavailableReason::LoggedOut { server_state: None },
+            "logged out",
+        ),
+        SlskdError::Protocol {
+            endpoint: "POST /api/v0/transfers/downloads/{username}",
+            detail: "unexpected body".to_string(),
         },
     ];
     for error in errors {
@@ -1647,12 +1652,133 @@ async fn a_retry_enqueue_error_that_does_not_come_from_the_peer_is_not_used() {
     }
 }
 
+fn bad_request() -> SlskdError {
+    SlskdError::Rejected {
+        status: Some(400),
+        detail: "bad request".to_string(),
+    }
+}
+
+#[tokio::test]
+async fn a_retry_slskd_rejects_as_a_bad_request_while_logged_in_is_used() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    h.slskd.refuse_next_call(SlskdCall::Enqueue, bad_request());
+
+    let lines = poll_capturing(&h).await;
+
+    let refused = &album_file_rows(&h, &sid)[1];
+    assert_eq!(refused.status, AlbumFileStatus::Failed);
+    assert_eq!(refused.retry_count, 1, "the rejected retry is used");
+    assert_eq!(lines_with(&lines, "album file retry refused").len(), 1);
+    let before = recorded_enqueues(&h).len();
+    h.poll_ok().await;
+    assert_eq!(
+        recorded_enqueues(&h).len(),
+        before,
+        "the wait starts again after a rejected retry"
+    );
+}
+
+#[tokio::test]
+async fn an_album_whose_every_retry_slskd_rejects_as_a_bad_request_resets_after_3_retries() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .refuse_every_call(SlskdCall::Enqueue, Some(bad_request()));
+    let before = h.slskd.call_count(SlskdCall::Enqueue);
+
+    h.poll_ok().await;
+    for retry in 2..=3u32 {
+        assert_eq!(
+            h.song(&sid).status,
+            SongStatus::Downloading,
+            "retry {retry}"
+        );
+        poll_an_hour_later(&h).await;
+    }
+
+    assert_eq!(h.slskd.call_count(SlskdCall::Enqueue) - before, 3);
+    let song = h.song(&sid);
+    assert_eq!(song.status, SongStatus::New);
+    assert_eq!(failed_peers(&h, &sid), [PEER]);
+    assert!(album_file_rows(&h, &sid).is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_slskd_lists_as_failed_in_its_enqueue_answer_is_used() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .fail_enqueues_of(username(PEER), remote.clone())
+        .expect("fail enqueues");
+
+    let lines = poll_capturing(&h).await;
+
+    let refused = &album_file_rows(&h, &sid)[1];
+    assert_eq!(refused.status, AlbumFileStatus::Failed);
+    assert_eq!(refused.retry_count, 1, "the failed retry is used");
+    assert_eq!(lines_with(&lines, "album file retry refused").len(), 1);
+    assert!(h
+        .slskd
+        .active_transfers()
+        .expect("active")
+        .iter()
+        .all(|row| row.filename != remote));
+}
+
+#[tokio::test]
+async fn a_retry_slskd_skips_because_the_file_is_already_in_progress_is_recorded() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.enqueue(PEER, remote.as_str(), SIZE).await;
+
+    h.poll_ok().await;
+
+    let retried = &album_file_rows(&h, &sid)[1];
+    assert_eq!(retried.status, AlbumFileStatus::Queued);
+    assert_eq!(retried.retry_count, 1);
+    assert_eq!(h.song(&sid).status, SongStatus::Downloading);
+}
+
 #[tokio::test]
 async fn a_retry_refused_because_slskd_lost_its_login_is_not_used() {
     let h = Harness::new();
     let (sid, _) = album_with_a_retry_due(&h).await;
     h.slskd
         .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    h.slskd
+        .set_server_state(ServerState::disconnected())
+        .expect("logged out");
+    h.clock.advance_to_next_deadline();
+    cycle.await.expect("task").expect("poll cycle");
+
+    let waiting = &album_file_rows(&h, &sid)[1];
+    assert_eq!(waiting.status, AlbumFileStatus::Failed);
+    assert_eq!(waiting.retry_count, 0, "the retry is not used");
+
+    h.slskd.set_call_delay(SlskdCall::Enqueue, None);
+    h.slskd
+        .set_server_state(ServerState::logged_in())
+        .expect("logged in");
+    h.poll_ok().await;
+    let retried = &album_file_rows(&h, &sid)[1];
+    assert_eq!(retried.status, AlbumFileStatus::Queued);
+    assert_eq!(retried.retry_count, 1, "the file stayed due");
+}
+
+#[tokio::test]
+async fn a_retry_slskd_answers_with_http_500_after_it_lost_its_login_is_not_used() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    h.slskd.refuse_next_call(SlskdCall::Enqueue, peer_offline());
     let service = h.service.clone();
     let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
     while h.clock.pending_waiters() == 0 {
@@ -2084,7 +2210,7 @@ async fn an_album_without_byte_progress_for_7_days_of_active_time_is_reset() {
 }
 
 #[tokio::test]
-async fn a_file_waiting_for_its_retry_leaves_the_album_stall_rule_unchanged() {
+async fn an_album_whose_failed_file_has_no_recorded_size_to_retry_still_resets_by_the_stall_rule() {
     let interval = Duration::from_secs(6 * 60 * 60);
     let h = Harness::with_poll_interval(interval);
     let names = ["01 - You.flac", "02 - Creep.flac"];
