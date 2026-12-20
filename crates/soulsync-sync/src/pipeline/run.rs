@@ -55,11 +55,11 @@ pub(super) async fn run_once(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct RunSummary {
     pub counts: EngineRunCounts,
-    /// `true` once any `pipeline run error` line was written for this run.
     pub errors: bool,
+    pub song_failures: u64,
     /// Enabled sources that returned no songs and hold no memberships.
     pub zero_song_sources: Vec<String>,
-    /// Tracks and albums whose search finished (match or not).
+    /// Tracks and albums not found, deferred at the queue cap, or queued.
     pub searched: u64,
     /// Set when delivery was skipped because the dest root is unusable.
     pub dest_warning: Option<&'static str>,
@@ -246,6 +246,7 @@ impl Run<'_> {
         self.summary.counts.delivered += report.delivered;
         self.summary.searched += report.searched;
         self.summary.errors |= report.errors;
+        self.summary.song_failures += report.song_failures;
         if report.interrupted {
             Flow::Interrupted
         } else {
@@ -363,16 +364,30 @@ const DEST_NOT_CONFIGURED_HEADLINE: &str =
 /// The run's headline and level, in the legacy setup's order of precedence
 /// (`automator/main.py` `run_pipeline`). The legacy setup's `success` level is `info` here.
 pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
-    let queued = summary.counts.downloads_queued;
-    let new_songs = summary.counts.new_songs;
     if summary.errors {
         return (
             "Pipeline error, check logs for details".to_string(),
             HeadlineLevel::Error,
         );
     }
+    let failures = summary.song_failures;
+    let failed = || format!("{failures} song{} failed, check logs", plural(failures));
+    match (outcome_headline(summary), failures) {
+        (Some(outcome), 0) => outcome,
+        (Some((outcome, _)), _) => (format!("{outcome}. {}", failed()), HeadlineLevel::Warning),
+        (None, 0) => (
+            "All clear, no new songs or downloads".to_string(),
+            HeadlineLevel::Info,
+        ),
+        (None, _) => (failed(), HeadlineLevel::Warning),
+    }
+}
+
+fn outcome_headline(summary: &RunSummary) -> Option<(String, HeadlineLevel)> {
+    let queued = summary.counts.downloads_queued;
+    let new_songs = summary.counts.new_songs;
     if let Some(warning) = summary.dest_warning {
-        return (warning.to_string(), HeadlineLevel::Warning);
+        return Some((warning.to_string(), HeadlineLevel::Warning));
     }
     if !summary.zero_song_sources.is_empty() {
         let names = summary
@@ -382,36 +397,34 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        return (
+        return Some((
             format!("{names} returned 0 songs, check configuration"),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if summary.searched > 0 && queued == 0 {
-        return (
+        return Some((
             format!(
-                "Searched {} songs, none found on Soulseek",
-                summary.searched
+                "Searched {} song{}, none found on Soulseek",
+                summary.searched,
+                plural(summary.searched)
             ),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if queued > 0 {
-        return (
+        return Some((
             format!("Queued {queued} new download{}", plural(queued)),
             HeadlineLevel::Info,
-        );
+        ));
     }
     if new_songs > 0 {
-        return (
+        return Some((
             format!("Parsed {new_songs} new song{}", plural(new_songs)),
             HeadlineLevel::Info,
-        );
+        ));
     }
-    (
-        "All clear, no new songs or downloads".to_string(),
-        HeadlineLevel::Info,
-    )
+    None
 }
 
 fn plural(count: u64) -> &'static str {

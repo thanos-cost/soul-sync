@@ -38,10 +38,10 @@ pub(super) struct LoopReport {
     pub queued: u64,
     /// Memberships delivered during periodic mid-run polls inside the search loop.
     pub delivered: u64,
-    /// Tracks or albums whose search finished, with or without a match.
+    /// Tracks or albums not found, deferred at the queue cap, or queued.
     pub searched: u64,
-    /// `true` when the loop wrote a `pipeline run error` line.
     pub errors: bool,
+    pub song_failures: u64,
     /// `true` when the run's `CancelToken` stopped the loop.
     pub interrupted: bool,
 }
@@ -241,8 +241,8 @@ impl<'a> Searcher<'a> {
                 }
                 RoundsOutcome::Found(best) => {
                     breaker.success();
-                    report.searched += 1;
                     if slots == 0 {
+                        report.searched += 1;
                         cap_deferred += 1;
                         if let Err(err) = self.deps.lifecycle.defer_search_to_new(&song.source_id) {
                             self.error(&mut report, CONTEXT, &err);
@@ -274,6 +274,7 @@ impl<'a> Searcher<'a> {
                                 format = %best.format,
                                 "track queued"
                             );
+                            report.searched += 1;
                             report.queued += 1;
                             slots -= 1;
                             continue;
@@ -392,7 +393,6 @@ impl<'a> Searcher<'a> {
                     continue;
                 }
                 Ok(Some(folder)) => {
-                    report.searched += 1;
                     let files: Vec<NewAlbumFile> = folder
                         .files
                         .iter()
@@ -426,6 +426,7 @@ impl<'a> Searcher<'a> {
                                         files = inserted,
                                         "album queued"
                                     );
+                                    report.searched += 1;
                                     report.queued += 1;
                                 }
                                 Err(err) => {
@@ -453,6 +454,7 @@ impl<'a> Searcher<'a> {
                                 cause = %err,
                                 "album enqueue failed; album goes back to new"
                             );
+                            report.song_failures += 1;
                             if let Err(err) =
                                 self.deps.lifecycle.defer_search_to_new(&album.source_id)
                             {
@@ -766,8 +768,9 @@ impl<'a> Searcher<'a> {
         song: &SongRecord,
         err: &SlskdError,
     ) {
-        self.error(
-            report,
+        report.song_failures += 1;
+        logging::run_error(
+            self.run_id,
             context,
             &format!("song {}: {err}", song.source_id.as_str()),
         );
