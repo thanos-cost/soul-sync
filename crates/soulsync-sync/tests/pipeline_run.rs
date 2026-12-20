@@ -1109,6 +1109,107 @@ async fn one_refused_search_restores_that_song_and_resets_the_breaker() {
     assert_eq!(h.song_titled(BURIAL.1).status, SongStatus::Queued);
     assert_eq!(outcome.counts.downloads_queued, 1);
     assert_eq!(run_errors(&lines, "track-search").len(), 2, "{lines:#?}");
+    assert_eq!(
+        outcome.headline,
+        "Queued 1 new download. 2 songs failed, check logs"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn one_song_failure_names_one_song_in_the_headline() {
+    let h = Harness::new();
+    h.text_source(
+        "Crate A",
+        SearchMode::Track,
+        &[&line(BOC), &line(APHEX), &line(BURIAL)],
+    )
+    .await;
+    h.offer_tracks(&[BOC, APHEX, BURIAL]);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(
+        outcome.headline,
+        "Queued 2 new downloads. 1 song failed, check logs"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn a_run_whose_only_event_is_a_song_failure_names_the_failure_and_not_all_clear() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    h.run().await;
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(outcome.headline, "1 song failed, check logs");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn a_track_whose_enqueue_slskd_refused_is_a_song_failure_and_not_a_searched_song() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    h.slskd.refuse_next_call(
+        SlskdCall::Enqueue,
+        SlskdError::Rejected {
+            status: Some(400),
+            detail: "bad request".to_string(),
+        },
+    );
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(outcome.headline, "1 song failed, check logs");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn a_song_failure_follows_a_none_found_headline_with_one_song_in_each_count() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC), &line(APHEX)])
+        .await;
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(
+        outcome.headline,
+        "Searched 1 song, none found on Soulseek. 1 song failed, check logs"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn an_album_run_with_a_transfer_poll_error_keeps_the_error_headline_beside_a_song_failure() {
+    let h = albums_harness(1).await;
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    h.slskd
+        .refuse_every_call(SlskdCall::GetDownloads, Some(unavailable()));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "album-search").len(), 1, "{lines:#?}");
+    assert_eq!(run_errors(&lines, "transfer-poll").len(), 1, "{lines:#?}");
+    assert_eq!(outcome.headline, "Pipeline error, check logs for details");
     assert_eq!(outcome.level, HeadlineLevel::Error);
 }
 
@@ -1164,6 +1265,50 @@ async fn albums_harness(count: usize) -> Harness {
     let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
     h.text_source("Albums", SearchMode::Album, &refs).await;
     h
+}
+
+#[tokio::test]
+async fn an_album_whose_search_slskd_refused_gives_a_warning_headline_beside_a_queued_album() {
+    let h = albums_harness(2).await;
+    offer_album(&h, PEER, "Artist 2", "Record 2", 2);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(h.song_titled("Record 1").status, SongStatus::New);
+    assert_eq!(h.song_titled("Record 2").status, SongStatus::Downloading);
+    assert_eq!(run_errors(&lines, "album-search").len(), 1, "{lines:#?}");
+    assert_eq!(
+        outcome.headline,
+        "Queued 1 new download. 1 song failed, check logs"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn an_album_enqueue_slskd_rejected_while_up_is_a_song_failure_without_a_run_error() {
+    let h = albums_harness(1).await;
+    offer_album(&h, PEER, "Artist 1", "Record 1", 2);
+    h.slskd.refuse_next_call(
+        SlskdCall::Enqueue,
+        SlskdError::Rejected {
+            status: Some(400),
+            detail: "bad request".to_string(),
+        },
+    );
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(h.song_titled("Record 1").status, SongStatus::New);
+    assert_eq!(
+        lines_with(&lines, "album enqueue failed; album goes back to new").len(),
+        1,
+        "{lines:#?}"
+    );
+    assert!(run_errors(&lines, "album-search").is_empty(), "{lines:#?}");
+    assert_eq!(outcome.headline, "1 song failed, check logs");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
 }
 
 #[tokio::test]
@@ -3230,7 +3375,7 @@ async fn an_album_search_that_fails_while_slskd_lost_its_login_tries_the_album_a
 }
 
 #[tokio::test]
-async fn a_login_loss_after_two_failed_songs_does_not_trip_the_circuit_breaker() {
+async fn a_login_loss_after_two_song_failures_does_not_trip_the_circuit_breaker() {
     let h = Harness::new();
     let tracks = [BOC, APHEX, BURIAL];
     let source_lines = tracks.map(line);
@@ -3269,6 +3414,10 @@ async fn a_login_loss_after_two_failed_songs_does_not_trip_the_circuit_breaker()
 
     let (outcome, lines) = h.run().await;
 
+    assert_eq!(
+        outcome.headline, "Queued 1 new download. 2 songs failed, check logs",
+        "the failure that started the login wait is not a song failure: {lines:#?}"
+    );
     assert_eq!(outcome.counts.downloads_queued, 1, "{lines:#?}");
     assert_eq!(h.song_titled(BOC.1).status, SongStatus::New);
     assert_eq!(h.song_titled(APHEX.1).status, SongStatus::New);
@@ -3315,6 +3464,90 @@ async fn a_login_lost_mid_run_for_the_whole_wait_skips_the_rest_of_the_searches(
     );
     let skipped = lines_with(&lines, RUN_SKIPS_SEARCHES);
     assert_eq!(skipped.len(), 1, "{lines:#?}");
+}
+
+#[tokio::test]
+async fn a_song_retried_after_the_login_wait_counts_as_searched_once() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    log_out_at_first_search(&h, Some(Duration::from_secs(3)));
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(
+        outcome.headline, "Searched 1 song, none found on Soulseek",
+        "{lines:#?}"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
+async fn a_song_that_fails_again_after_the_login_wait_is_a_song_failure() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    let calls = AtomicUsize::new(0);
+    let slskd = Arc::clone(&h.slskd);
+    let clock = Arc::clone(&h.clock);
+    h.timed
+        .set_on_start_search(move |_| match calls.fetch_add(1, Ordering::SeqCst) {
+            0 => {
+                slskd
+                    .set_server_state(ServerState::disconnected())
+                    .expect("log out");
+                let slskd = Arc::clone(&slskd);
+                let clock = Arc::clone(&clock);
+                tokio::spawn(async move {
+                    clock.sleep(Duration::from_secs(3)).await;
+                    slskd
+                        .set_server_state(ServerState::logged_in())
+                        .expect("log in");
+                });
+            }
+            1 => slskd.refuse_next_call(SlskdCall::StartSearch, unavailable()),
+            _ => {}
+        });
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(outcome.headline, "1 song failed, check logs", "{lines:#?}");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+    assert_eq!(h.song_titled(BOC.1).status, SongStatus::New);
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+}
+
+#[tokio::test]
+async fn song_failures_before_a_mid_run_skip_join_the_searches_skipped_headline() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC), &line(APHEX)])
+        .await;
+    h.offer_tracks(&[BOC, APHEX]);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    let slskd = Arc::clone(&h.slskd);
+    h.timed.set_on_start_search(move |query| {
+        if query.contains(APHEX.0) {
+            slskd
+                .set_server_state(ServerState::disconnected())
+                .expect("log out");
+        }
+    });
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(
+        outcome.headline,
+        format!("{SEARCHES_SKIPPED}. 1 song failed, check logs"),
+        "{lines:#?}"
+    );
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+    assert_eq!(h.song_titled(BOC.1).status, SongStatus::New);
+    assert_eq!(h.song_titled(APHEX.1).status, SongStatus::New);
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
 }
 
 // ---------------------------------------------------------------------------------------------
