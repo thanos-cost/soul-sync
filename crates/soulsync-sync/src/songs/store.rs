@@ -808,23 +808,19 @@ impl RawSourceSongRow {
     }
 }
 
-/// The note of a `downloading` album whose `failed` files have a retry left, from the file whose
-/// retry may start first, the lowest id on a tie. A file that used every retry gets none, because
-/// its album resets.
+/// The note of a `downloading` album with a `failed` file that has a retry left. It counts every
+/// `failed` file, and takes the retry from the file whose retry may start first, the lowest id on
+/// a tie. An album whose every `failed` file used every retry gets none, because it resets.
 fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusNote> {
-    let scheduled: Vec<(u32, DateTime<Utc>)> = failed_files
+    let (retry, not_before) = failed_files
         .iter()
         .filter_map(|file| match file.retry() {
             Some(AlbumFileRetry::Scheduled { number, not_before }) => Some((number, not_before)),
             Some(AlbumFileRetry::UsedUp) | None => None,
         })
-        .collect();
-    let (retry, not_before) = scheduled
-        .iter()
-        .copied()
         .min_by_key(|(_, not_before)| *not_before)?;
     Some(SongStatusNote::AlbumFileRetry {
-        failed_files: u32::try_from(scheduled.len()).unwrap_or(u32::MAX),
+        failed_files: u32::try_from(failed_files.len()).unwrap_or(u32::MAX),
         retry,
         retry_limit: ALBUM_FILE_RETRIES,
         not_before: not_before.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -1178,23 +1174,22 @@ fn check_album_file_retry_tx(
     album_file_id: AlbumFileId,
     to: AlbumFileStatus,
 ) -> Result<u32, SongError> {
-    let row: Option<(String, i64)> = tx
+    let raw = tx
         .query_row(
-            "SELECT status, retry_count FROM album_files WHERE id = ?1",
+            &format!("SELECT {ALBUM_FILE_SELECT_COLUMNS} FROM album_files WHERE id = ?1"),
             [album_file_id.get()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            RawAlbumFileRow::from_row,
         )
         .optional()?;
-    let Some((status_raw, retry_count)) = row else {
+    let Some(raw) = raw else {
         return Err(SongError::AlbumFileNotFound(album_file_id));
     };
-    let current = AlbumFileStatus::parse(&status_raw)?;
-    check_album_file_transition(album_file_id, current, to, &[AlbumFileStatus::Failed])?;
-    let retry_count = album_file_retry_count(retry_count)?;
-    if retry_count >= ALBUM_FILE_RETRIES {
+    let file = raw.into_record()?;
+    check_album_file_transition(album_file_id, file.status, to, &[AlbumFileStatus::Failed])?;
+    if file.retry() == Some(AlbumFileRetry::UsedUp) {
         return Err(SongError::AlbumFileRetriesUsedUp(album_file_id));
     }
-    Ok(retry_count)
+    Ok(file.retry_count)
 }
 
 fn check_album_file_transition(
@@ -5720,7 +5715,8 @@ mod tests {
         store
             .add_songs(&[used_up], None)
             .expect("add used-up album");
-        // The file with the higher id failed first, so its retry is the earliest.
+        // The file with the higher id failed first, so its retry is the earliest. The used-up
+        // file counts as failed and gives neither the retry number nor the time.
         store
             .db
             .transaction(|tx| {
@@ -5741,6 +5737,8 @@ mod tests {
                       'failed', '2026-12-19T12:40:00Z', NULL, 1, '2026-12-19T13:10:00Z'),
                      ('dc:album', 'housemuzique007', '@@p\\LNB\\04.flac', 1000, 'flac',
                       'queued', '2026-12-19T13:00:00Z', NULL, 0, NULL),
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\05.flac', 1000, 'flac',
+                      'failed', '2026-12-19T12:00:00Z', NULL, 3, '2026-12-19T12:50:00Z'),
                      ('dc:used-up', 'housemuzique007', '@@p\\Amber\\01.flac', 1000, 'flac',
                       'failed', '2026-12-19T13:00:00Z', NULL, 3, '2026-12-19T13:20:00Z')",
                     [],
@@ -5752,7 +5750,7 @@ mod tests {
         assert_eq!(
             status_note_of(&store, src, "dc:album"),
             Some(SongStatusNote::AlbumFileRetry {
-                failed_files: 2,
+                failed_files: 3,
                 retry: 2,
                 retry_limit: 3,
                 not_before: "2026-12-19T14:10:00Z".to_string(),

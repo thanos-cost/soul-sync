@@ -254,8 +254,8 @@ enum AlbumFileRetried {
     /// No enqueue reached the peer, because slskd is not logged in or the file has no recorded
     /// size. Nothing changed, so the file stays due.
     NotUsed,
-    /// The file's row went while the enqueue was in flight, so the album is left alone this
-    /// cycle.
+    /// The file's row went while the enqueue was in flight, so the new transfer is cancelled
+    /// and the album is left alone this cycle.
     NotRecorded,
 }
 
@@ -945,7 +945,18 @@ impl Cycle<'_> {
             for file in due {
                 match self.retry_album_file(album, file).await? {
                     AlbumFileRetried::Enqueued => {}
-                    AlbumFileRetried::Refused => scheduled.push(file.id),
+                    AlbumFileRetried::Refused => {
+                        scheduled.push(file.id);
+                        let rows = self
+                            .deps
+                            .lifecycle
+                            .store()
+                            .get_album_files(&album.source_id)?;
+                        if used_up(&rows) {
+                            rows_changed = true;
+                            break;
+                        }
+                    }
                     AlbumFileRetried::NotUsed => continue,
                     AlbumFileRetried::NotRecorded => return Ok(()),
                 }
@@ -1525,10 +1536,14 @@ impl Cycle<'_> {
                     Ok(AlbumFileRetried::Enqueued)
                 }
                 Err(SongError::AlbumFileNotFound(_)) => {
+                    for row in &enqueued {
+                        self.claimed.insert(row.id.clone());
+                        self.cancel_transfer(row).await;
+                    }
                     tracing::debug!(
                         song_id = %album.source_id,
                         file = %file_name,
-                        "album file retry enqueued for a file the album no longer has"
+                        "album file retry cancelled: the album no longer has the file"
                     );
                     Ok(AlbumFileRetried::NotRecorded)
                 }

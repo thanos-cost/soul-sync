@@ -4358,6 +4358,19 @@ async fn an_album_file_waiting_for_a_retry_keeps_the_finished_files_staged_and_b
         "{lines:#?}"
     );
     assert_eq!(h.song_titled("Amber").status, SongStatus::Downloading);
+    let root = h.downloads.parent().expect("slskd folder");
+    let kept: Vec<(String, String, bool)> = finished
+        .iter()
+        .map(|path| {
+            let below = path.strip_prefix(root).expect("below the slskd folder");
+            (below.display().to_string(), PEER.to_string(), false)
+        })
+        .collect();
+    let bound: Vec<(String, String, bool)> = bindings(&h)
+        .into_iter()
+        .filter(|(path, _, _)| kept.iter().any(|(kept_path, _, _)| kept_path == path))
+        .collect();
+    assert_eq!(bound, kept, "every binding of a kept file stays unreleased");
 }
 
 #[tokio::test]
