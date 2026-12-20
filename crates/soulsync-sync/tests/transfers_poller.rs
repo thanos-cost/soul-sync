@@ -1854,6 +1854,85 @@ async fn a_refused_last_retry_resets_the_album_without_enqueueing_its_other_due_
 }
 
 #[tokio::test]
+async fn a_reset_after_a_refused_last_retry_cancels_a_retry_enqueued_in_the_same_poll() {
+    let h = Harness::new();
+    let names = ["01 - You.flac", "02 - Creep.flac"];
+    let (sid, ids) = downloading_album(&h, "dc:pablo", &names).await;
+    fail_transfer(&h, &ids[1]);
+    h.poll_ok().await;
+    for _ in 0..2 {
+        poll_an_hour_later(&h).await;
+        fail_transfer(&h, &current_transfer(&h, &album_remote(names[1])));
+        h.poll_ok().await;
+    }
+    fail_transfer(&h, &ids[0]);
+    h.poll_ok().await;
+    let counts: Vec<u32> = album_file_rows(&h, &sid)
+        .iter()
+        .map(|file| file.retry_count)
+        .collect();
+    assert_eq!(counts, [0, 2]);
+    h.clock.advance(pacing::ALBUM_FILE_RETRY_WAIT);
+    let calls = h.slskd.call_count(SlskdCall::Enqueue);
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    h.slskd.refuse_next_call(SlskdCall::Enqueue, peer_offline());
+    while !cycle.is_finished() {
+        if h.clock.pending_waiters() > 0 {
+            h.clock.advance_to_next_deadline();
+        }
+        tokio::task::yield_now().await;
+    }
+    cycle.await.expect("task").expect("poll cycle");
+
+    assert_eq!(
+        h.slskd.call_count(SlskdCall::Enqueue),
+        calls + 2,
+        "the first file's retry is enqueued, the second file's last retry is refused"
+    );
+    assert_eq!(h.song(&sid).status, SongStatus::New);
+    assert!(
+        h.slskd
+            .active_transfers()
+            .expect("active")
+            .iter()
+            .all(|row| row.filename != album_remote(names[0])),
+        "the reset cancels the first file's new transfer"
+    );
+}
+
+#[tokio::test]
+async fn a_crash_while_a_retry_is_enqueued_leaves_the_file_due() {
+    let h = Harness::new();
+    let (sid, remote) = album_with_a_retry_due(&h).await;
+    h.slskd
+        .set_call_delay(SlskdCall::Enqueue, Some(Duration::from_secs(1)));
+    let service = h.service.clone();
+    let cycle = tokio::spawn(async move { service.run_poll_cycle(&CancelToken::new()).await });
+    while h.clock.pending_waiters() == 0 {
+        tokio::task::yield_now().await;
+    }
+    cycle.abort();
+    assert!(cycle.await.expect_err("aborted").is_cancelled());
+
+    let waiting = &album_file_rows(&h, &sid)[1];
+    assert_eq!(waiting.status, AlbumFileStatus::Failed);
+    assert_eq!(waiting.retry_count, 0, "no retry is recorded");
+
+    h.slskd.set_call_delay(SlskdCall::Enqueue, None);
+    h.poll_ok().await;
+    let retried = &album_file_rows(&h, &sid)[1];
+    assert_eq!(retried.status, AlbumFileStatus::Queued);
+    assert_eq!(retried.retry_count, 1, "the file stayed due");
+    current_transfer(&h, &remote);
+}
+
+#[tokio::test]
 async fn a_failed_album_file_from_before_sync_schema_v4_is_retried_an_hour_after_its_queue_time() {
     let h = Harness::new();
     let names = ["01 - You.flac", "02 - Creep.flac"];

@@ -807,13 +807,15 @@ impl RawSourceSongRow {
 }
 
 fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusNote> {
-    let (retry, not_before) = failed_files
+    let (not_before, _, retry) = failed_files
         .iter()
         .filter_map(|file| match file.retry() {
-            Some(AlbumFileRetry::Scheduled { number, not_before }) => Some((number, not_before)),
+            Some(AlbumFileRetry::Scheduled { number, not_before }) => {
+                Some((not_before, file.id, number))
+            }
             Some(AlbumFileRetry::UsedUp) | None => None,
         })
-        .min_by_key(|(_, not_before)| *not_before)?;
+        .min()?;
     Some(SongStatusNote::AlbumFileRetry {
         failed_files: u32::try_from(failed_files.len()).unwrap_or(u32::MAX),
         retry,
@@ -4385,6 +4387,7 @@ impl SongStore {
                         params![now.as_str(), album_file_id.get()],
                     )?;
                 }
+                (AlbumFileStatus::Failed, AlbumFileStatus::Failed) => {}
                 _ => {}
             }
             Ok(())
@@ -5748,5 +5751,40 @@ mod tests {
             })
         );
         assert_eq!(status_note_of(&store, src, "dc:used-up"), None);
+    }
+
+    #[test]
+    fn an_album_file_retry_note_takes_the_lowest_id_when_two_retries_may_start_at_once() {
+        let (store, src) = status_note_fixture(1, None);
+        store
+            .db
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE songs SET status = 'downloading', slsk_username = 'housemuzique007'
+                     WHERE source_id = 'dc:album'",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO album_files (source_id, slsk_username, filename, size, extension,
+                         status, date_queued, date_downloaded, retry_count, date_failed)
+                     VALUES
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\01.flac', 1000, 'flac',
+                      'failed', '2026-12-19T12:00:00Z', NULL, 2, '2026-12-19T13:00:00Z'),
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\02.flac', 1000, 'flac',
+                      'failed', '2026-12-19T12:00:00Z', NULL, 0, '2026-12-19T13:00:00Z')",
+                    [],
+                )?;
+                Ok::<_, AppDbError>(())
+            })
+            .expect("seed album files");
+        assert_eq!(
+            status_note_of(&store, src, "dc:album"),
+            Some(SongStatusNote::AlbumFileRetry {
+                failed_files: 2,
+                retry: 3,
+                retry_limit: 3,
+                not_before: "2026-12-19T14:00:00Z".to_string(),
+            })
+        );
     }
 }

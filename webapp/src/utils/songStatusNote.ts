@@ -20,10 +20,10 @@ function albumFileRetryNote(
   if (!Number.isFinite(notBeforeMs) || notBeforeMs <= nowMs) {
     return `${failed}, ${retry} due now`;
   }
-  return `${failed}, ${retry} after ${localTime(note.not_before, nowMs)}`;
+  return `${failed}, ${retry} after ${timeTodayOrFullDate(note.not_before, nowMs)}`;
 }
 
-function localTime(utc: string, nowMs: number): string {
+function timeTodayOrFullDate(utc: string, nowMs: number): string {
   const at = formatEngineTime(utc);
   const today = formatEngineTime(new Date(nowMs).toISOString());
   return at.slice(0, 10) === today.slice(0, 10) ? at.slice(11, 16) : at.slice(0, 16);
