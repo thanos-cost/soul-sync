@@ -2627,3 +2627,33 @@ async fn delete_of_a_downloaded_album_keeps_its_finished_files() {
     }
     assert!(sibling.exists());
 }
+
+// ---------------------------------------------------------------------------------------------
+// interrogate-47 probes
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn zz_probe_disabled_source_note_vs_poll() {
+    let h = Harness::new();
+    let (sid, _) = album_with_a_retry_due(&h).await;
+    set_default_source(&h, false, None);
+    let before = recorded_enqueues(&h).len();
+    for _ in 0..3 {
+        poll_an_hour_later(&h).await;
+    }
+    let after = recorded_enqueues(&h).len();
+    let note = h
+        .store()
+        .get_source_songs(
+            SourcePk::new(99).expect("pk"),
+            &soulsync_sync::songs::SourceSongsQuery::default(),
+        )
+        .expect("source songs")
+        .songs
+        .into_iter()
+        .find(|row| row.song_id == sid)
+        .expect("album row")
+        .status_note;
+    println!("PROBE now={} retries_enqueued_while_disabled={} file={:?}", h.clock.now_utc().to_rfc3339(), after - before, album_file_rows(&h, &sid)[1].status);
+    println!("PROBE note={note:?}");
+}
