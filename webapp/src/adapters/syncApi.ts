@@ -9,6 +9,7 @@ import type {
   SearchResponse,
   SearchResultItem,
   SettingsData,
+  SongStatusNote,
   SourceItem,
   SourceSongsQuery,
   SourceSongsResponse,
@@ -145,6 +146,7 @@ function normalizeSourceSongsResponse(
       date_queued: s.date_queued ? String(s.date_queued) : null,
       date_downloaded: s.date_downloaded ? String(s.date_downloaded) : null,
       date_delivered: s.date_delivered ? String(s.date_delivered) : null,
+      status_note: (s.status_note as SongStatusNote | null | undefined) ?? null,
     };
   });
 

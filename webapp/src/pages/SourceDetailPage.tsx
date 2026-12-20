@@ -37,6 +37,7 @@ import type {
   SourceSongsResponse,
 } from "../types/sync";
 import { formatDateShort } from "../utils/format";
+import { formatSongStatusNote } from "../utils/songStatusNote";
 
 const SEARCHABLE_STATUSES = new Set([
   "new",
@@ -583,6 +584,14 @@ export function SourceDetailPage() {
                                 <StatusBadge status="missing" />
                               )}
                             </div>
+                            {song.status_note && (
+                              <p
+                                data-status-note
+                                className="mt-1 text-[11px] leading-tight text-[#A1A1B2]"
+                              >
+                                {formatSongStatusNote(song.status_note, Date.now())}
+                              </p>
+                            )}
                           </td>
                           <td className="px-4 py-3">
                             {song.selected_format ? (

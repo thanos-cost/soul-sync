@@ -46,7 +46,7 @@ pub use types::{
     DeliveryRecordRef, LibraryFileId, ManualEnqueueFile, ManualEnqueueFolder, MembershipStatus,
     NewAlbumFile, NewSong, PipelineRunRecord, PipelineRunStart, PreSearchSnapshot,
     QueueTrackSelection, RetryResetCounts, SearchMode, SongError, SongId, SongMembership,
-    SongRecord, SongStatus, SortDirection, SourceMetrics, SourcePk, SourceSongRow,
+    SongRecord, SongStatus, SongStatusNote, SortDirection, SourceMetrics, SourcePk, SourceSongRow,
     SourceSongStatusFilter, SourceSongsPageData, SourceSongsQuery, SourceSongsSort, SourceType,
     StagedBinding, StagingReferences, StallProgressUpdate, TrackDeliveryCommit,
     TrackDeliveryCommitted, TrackDeliveryKind, TrackPlacement,

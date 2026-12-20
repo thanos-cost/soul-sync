@@ -25,7 +25,7 @@ use soulsync_core::track_id::{compute_folder_id, compute_track_id};
 use tracing::warn;
 use unicode_normalization::UnicodeNormalization;
 
-use crate::pacing::ALBUM_FILE_RETRIES;
+use crate::pacing::{ALBUM_FILE_RETRIES, ALBUM_MAX_ATTEMPTS};
 use crate::pipeline::{HeadlineLevel, PipelineRunOutcome, PipelineRunStatus};
 use crate::slskd::{PeerUsername, RemotePath};
 use crate::status::EngineRunCounts;
@@ -37,15 +37,16 @@ use super::lifecycle::{
 use super::types::DeliveryCommitTarget;
 use super::types::{
     ActiveMembership, AlbumDeliveryCommit, AlbumDeliveryCommitted, AlbumFileId, AlbumFileRecord,
-    AlbumFileStatus, AlbumPlacement, CommittedAlbumPlacement, CommittedPlacement,
+    AlbumFileRetry, AlbumFileStatus, AlbumPlacement, CommittedAlbumPlacement, CommittedPlacement,
     DeliveredAlbumFileLocation, DeliveredAlbumFileRecord, DeliveredFileLocation,
     DeliveredMembership, DeliveredStaging, DeliveryCandidate, DeliveryRecordRef, LibraryFileId,
     ManualEnqueueFile, ManualEnqueueFolder, MembershipStatus, NewAlbumFile, NewSong,
     PipelineRunRecord, PipelineRunStart, PreSearchSnapshot, QueueTrackSelection, RetryResetCounts,
-    SearchMode, SongError, SongId, SongMembership, SongRecord, SongStatus, SortDirection,
-    SourceMetrics, SourcePk, SourceSongRow, SourceSongStatusFilter, SourceSongsPageData,
-    SourceSongsQuery, SourceSongsSort, SourceType, StagingReferences, StallProgressUpdate,
-    TrackDeliveryCommit, TrackDeliveryCommitted, TrackDeliveryKind, TrackPlacement,
+    SearchMode, SongError, SongId, SongMembership, SongRecord, SongStatus, SongStatusNote,
+    SortDirection, SourceMetrics, SourcePk, SourceSongRow, SourceSongStatusFilter,
+    SourceSongsPageData, SourceSongsQuery, SourceSongsSort, SourceType, StagingReferences,
+    StallProgressUpdate, TrackDeliveryCommit, TrackDeliveryCommitted, TrackDeliveryKind,
+    TrackPlacement,
 };
 use super::types::{BindingRelease, SourceHold, StagedBindingRecord, StagedBindingWrite};
 
@@ -521,6 +522,10 @@ fn insert_album_files_tx(
     Ok(files.len())
 }
 
+/// The `album_files` columns [`RawAlbumFileRow::from_row`] reads, in its order.
+const ALBUM_FILE_SELECT_COLUMNS: &str = "id, source_id, slsk_username, filename, size, extension,
+    status, date_queued, date_downloaded, local_path, retry_count, date_failed";
+
 struct RawAlbumFileRow {
     id: i64,
     source_id: String,
@@ -716,8 +721,12 @@ struct RawSourceSongRow {
     date_downloaded: Option<String>,
     date_delivered: Option<String>,
     live_abs_path: Option<String>,
+    search_attempts: i64,
+    failed_peers_json: Option<String>,
     /// Filled after the row is read, from the membership's live delivered album files.
     live_album_folder: Option<String>,
+    /// Filled after the row is read for a `downloading` album, from its `failed` album files.
+    failed_album_files: Vec<AlbumFileRecord>,
 }
 
 impl RawSourceSongRow {
@@ -739,7 +748,10 @@ impl RawSourceSongRow {
             date_downloaded: row.get(13)?,
             date_delivered: row.get(14)?,
             live_abs_path: row.get(15)?,
+            search_attempts: row.get(16)?,
+            failed_peers_json: row.get(17)?,
             live_album_folder: None,
+            failed_album_files: Vec::new(),
         })
     }
 
@@ -762,13 +774,23 @@ impl RawSourceSongRow {
             .selected_bitrate
             .map(|val| i64_to_u32(val, "songs.selected_bitrate"))
             .transpose()?;
+        let status = SongStatus::parse(&self.status)?;
+        let status_note = match (search_mode, status) {
+            (SearchMode::Album, SongStatus::New) => {
+                album_search_note(self.search_attempts, self.failed_peers_json.as_deref())?
+            }
+            (SearchMode::Album, SongStatus::Downloading) => {
+                album_file_retry_note(&self.failed_album_files)
+            }
+            _ => None,
+        };
 
         Ok(SourceSongRow {
             song_id: SongId::new(self.song_id)?,
             rowid: self.rowid,
             artist: self.artist,
             title: self.title,
-            status: SongStatus::parse(&self.status)?,
+            status,
             membership_status,
             source_type: SourceType::parse(&self.source_type)?,
             search_mode,
@@ -781,8 +803,71 @@ impl RawSourceSongRow {
             date_queued: self.date_queued,
             date_downloaded: self.date_downloaded,
             date_delivered: self.date_delivered,
+            status_note,
         })
     }
+}
+
+/// The note of a `downloading` album whose `failed` files have a retry left, from the file whose
+/// retry may start first, the lowest id on a tie. A file that used every retry gets none, because
+/// its album resets.
+fn album_file_retry_note(failed_files: &[AlbumFileRecord]) -> Option<SongStatusNote> {
+    let scheduled: Vec<(u32, DateTime<Utc>)> = failed_files
+        .iter()
+        .filter_map(|file| match file.retry() {
+            Some(AlbumFileRetry::Scheduled { number, not_before }) => Some((number, not_before)),
+            Some(AlbumFileRetry::UsedUp) | None => None,
+        })
+        .collect();
+    let (retry, not_before) = scheduled
+        .iter()
+        .copied()
+        .min_by_key(|(_, not_before)| *not_before)?;
+    Some(SongStatusNote::AlbumFileRetry {
+        failed_files: u32::try_from(scheduled.len()).unwrap_or(u32::MAX),
+        retry,
+        retry_limit: ALBUM_FILE_RETRIES,
+        not_before: not_before.to_rfc3339_opts(SecondsFormat::Secs, true),
+    })
+}
+
+/// The note of a `new` album that was searched before or has a failed peer. An album from a
+/// manual search can have a failed peer and no search yet.
+fn album_search_note(
+    search_attempts: i64,
+    failed_peers_json: Option<&str>,
+) -> Result<Option<SongStatusNote>, SongError> {
+    let search_attempts = i64_to_u32(search_attempts, "songs.search_attempts")?;
+    let failed_peers = parse_failed_peers(failed_peers_json)?.len();
+    if search_attempts == 0 && failed_peers == 0 {
+        return Ok(None);
+    }
+    Ok(Some(SongStatusNote::AlbumSearch {
+        search_attempts,
+        attempt_limit: ALBUM_MAX_ATTEMPTS,
+        failed_peers: u32::try_from(failed_peers).unwrap_or(u32::MAX),
+    }))
+}
+
+/// The peers in `songs.failed_peers_json`, which an album search skips.
+fn parse_failed_peers(raw: Option<&str>) -> Result<HashSet<PeerUsername>, SongError> {
+    let Some(json_str) = raw.filter(|json_str| !json_str.trim().is_empty()) else {
+        return Ok(HashSet::new());
+    };
+    let peers: Vec<String> =
+        serde_json::from_str(json_str).map_err(|err| SongError::CorruptData {
+            column: "songs.failed_peers_json",
+            detail: err.to_string(),
+        })?;
+    peers
+        .into_iter()
+        .map(|peer| {
+            PeerUsername::new(peer).map_err(|err| SongError::CorruptData {
+                column: "songs.failed_peers_json",
+                detail: err.to_string(),
+            })
+        })
+        .collect()
 }
 
 struct RawSongRow {
@@ -2442,7 +2527,9 @@ impl SongStore {
                      s.date_delivered,
                      (SELECT lf.abs_path FROM files lf
                       WHERE lf.file_id = ss.delivered_file_id AND lf.vanished_at IS NULL)
-                         AS live_abs_path
+                         AS live_abs_path,
+                     s.search_attempts,
+                     s.failed_peers_json
                  {BASE_FROM}
                  {where_extra}
                  ORDER BY {order_col} {order_dir}, s.rowid DESC
@@ -2475,6 +2562,25 @@ impl SongStore {
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 raw.live_album_folder = live_album_folder(&live_files);
+            }
+
+            // 4. Failed files of downloading albums, for the album file retry note.
+            let mut failed_files_stmt = conn.prepare(&format!(
+                "SELECT {ALBUM_FILE_SELECT_COLUMNS}
+                 FROM album_files
+                 WHERE source_id = ?1 AND status = 'failed'
+                 ORDER BY id ASC"
+            ))?;
+            for raw in raw_rows.iter_mut().filter(|raw| {
+                raw.search_mode == SearchMode::Album.as_str()
+                    && raw.status == SongStatus::Downloading.as_str()
+            }) {
+                raw.failed_album_files = failed_files_stmt
+                    .query_map([&raw.song_id], RawAlbumFileRow::from_row)?
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into_iter()
+                    .map(RawAlbumFileRow::into_record)
+                    .collect::<Result<_, _>>()?;
             }
             let songs = raw_rows
                 .into_iter()
@@ -2583,26 +2689,7 @@ impl SongStore {
                     |row| row.get(0),
                 )
                 .optional()?;
-            let Some(Some(json_str)) = raw else {
-                return Ok(HashSet::new());
-            };
-            if json_str.trim().is_empty() {
-                return Ok(HashSet::new());
-            }
-            let peers: Vec<String> =
-                serde_json::from_str(&json_str).map_err(|err| SongError::CorruptData {
-                    column: "songs.failed_peers_json",
-                    detail: err.to_string(),
-                })?;
-            peers
-                .into_iter()
-                .map(|peer| {
-                    PeerUsername::new(peer).map_err(|err| SongError::CorruptData {
-                        column: "songs.failed_peers_json",
-                        detail: err.to_string(),
-                    })
-                })
-                .collect()
+            parse_failed_peers(raw.flatten().as_deref())
         })
     }
 
@@ -2683,14 +2770,12 @@ impl SongStore {
     /// List all `album_files` rows for `song_id`, ordered by `id ASC`.
     pub fn get_album_files(&self, song_id: &SongId) -> Result<Vec<AlbumFileRecord>, SongError> {
         self.db.read(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT id, source_id, slsk_username, filename, size, extension,
-                        status, date_queued, date_downloaded, local_path, retry_count,
-                        date_failed
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ALBUM_FILE_SELECT_COLUMNS}
                  FROM album_files
                  WHERE source_id = ?1
-                 ORDER BY id ASC",
-            )?;
+                 ORDER BY id ASC"
+            ))?;
             let raw_rows = stmt
                 .query_map([song_id.as_str()], RawAlbumFileRow::from_row)?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -5532,5 +5617,148 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// One album and one track of source 1, each `new` with the given search state.
+    fn status_note_fixture(
+        album_searches: i64,
+        album_failed_peers: Option<&str>,
+    ) -> (SongStore, SourcePk) {
+        let db = open_test_db();
+        let src = seed_source(&db, 1, "Notes", "Notes", true, None);
+        let store = SongStore::new(Arc::clone(&db));
+        let album = make_song(
+            "dc:album",
+            SourceType::Discogs,
+            SearchMode::Album,
+            "Rick Wade",
+            "Late Night Basix",
+            Some(src),
+        );
+        let track = make_song(
+            "tf:track",
+            SourceType::Textfile,
+            SearchMode::Track,
+            "Burial",
+            "Archangel",
+            Some(src),
+        );
+        store.add_songs(&[album, track], None).expect("add songs");
+        db.transaction(|tx| {
+            tx.execute(
+                "UPDATE songs SET search_attempts = ?1, failed_peers_json = ?2
+                 WHERE source_id = 'dc:album'",
+                params![album_searches, album_failed_peers],
+            )?;
+            tx.execute(
+                "UPDATE songs SET search_attempts = 2, failed_peers_json = '[\"peer-a\"]'
+                 WHERE source_id = 'tf:track'",
+                [],
+            )?;
+            Ok::<_, AppDbError>(())
+        })
+        .expect("set search state");
+        (store, src)
+    }
+
+    fn status_note_of(store: &SongStore, src: SourcePk, id: &str) -> Option<SongStatusNote> {
+        store
+            .get_source_songs(src, &SourceSongsQuery::default())
+            .expect("source songs")
+            .songs
+            .into_iter()
+            .find(|row| row.song_id.as_str() == id)
+            .unwrap_or_else(|| panic!("{id} is not on the source"))
+            .status_note
+    }
+
+    #[test]
+    fn a_searched_new_album_carries_an_album_search_note() {
+        let (store, src) = status_note_fixture(2, Some("[\"housemuzique007\"]"));
+        assert_eq!(
+            status_note_of(&store, src, "dc:album"),
+            Some(SongStatusNote::AlbumSearch {
+                search_attempts: 2,
+                attempt_limit: 10,
+                failed_peers: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_new_album_never_searched_carries_an_album_search_note_for_its_failed_peer() {
+        let (store, src) = status_note_fixture(0, Some("[\"housemuzique007\"]"));
+        assert_eq!(
+            status_note_of(&store, src, "dc:album"),
+            Some(SongStatusNote::AlbumSearch {
+                search_attempts: 0,
+                attempt_limit: 10,
+                failed_peers: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_fresh_new_album_and_a_track_song_carry_no_status_note() {
+        let (store, src) = status_note_fixture(0, None);
+        assert_eq!(status_note_of(&store, src, "dc:album"), None);
+        // The track has 2 searches and a failed peer, and still gets no note.
+        assert_eq!(status_note_of(&store, src, "tf:track"), None);
+    }
+
+    #[test]
+    fn a_downloading_album_carries_an_album_file_retry_note_from_its_earliest_failed_file() {
+        let (store, src) = status_note_fixture(1, None);
+        let used_up = make_song(
+            "dc:used-up",
+            SourceType::Discogs,
+            SearchMode::Album,
+            "Autechre",
+            "Amber",
+            Some(src),
+        );
+        store
+            .add_songs(&[used_up], None)
+            .expect("add used-up album");
+        // The file with the higher id failed first, so its retry is the earliest.
+        store
+            .db
+            .transaction(|tx| {
+                tx.execute(
+                    "UPDATE songs SET status = 'downloading', slsk_username = 'housemuzique007'
+                     WHERE source_id IN ('dc:album', 'dc:used-up')",
+                    [],
+                )?;
+                tx.execute(
+                    "INSERT INTO album_files (source_id, slsk_username, filename, size, extension,
+                         status, date_queued, date_downloaded, retry_count, date_failed)
+                     VALUES
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\01.flac', 1000, 'flac',
+                      'downloaded', '2026-12-19T13:00:00Z', '2026-12-19T13:05:00Z', 0, NULL),
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\02.flac', 1000, 'flac',
+                      'failed', '2026-12-19T13:00:00Z', NULL, 0, '2026-12-19T13:30:00Z'),
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\03.flac', 1000, 'flac',
+                      'failed', '2026-12-19T12:40:00Z', NULL, 1, '2026-12-19T13:10:00Z'),
+                     ('dc:album', 'housemuzique007', '@@p\\LNB\\04.flac', 1000, 'flac',
+                      'queued', '2026-12-19T13:00:00Z', NULL, 0, NULL),
+                     ('dc:used-up', 'housemuzique007', '@@p\\Amber\\01.flac', 1000, 'flac',
+                      'failed', '2026-12-19T13:00:00Z', NULL, 3, '2026-12-19T13:20:00Z')",
+                    [],
+                )?;
+                Ok::<_, AppDbError>(())
+            })
+            .expect("seed downloading albums");
+
+        assert_eq!(
+            status_note_of(&store, src, "dc:album"),
+            Some(SongStatusNote::AlbumFileRetry {
+                failed_files: 2,
+                retry: 2,
+                retry_limit: 3,
+                not_before: "2026-12-19T14:10:00Z".to_string(),
+            })
+        );
+        // A file that used every retry waits for the album reset, not for a retry.
+        assert_eq!(status_note_of(&store, src, "dc:used-up"), None);
     }
 }

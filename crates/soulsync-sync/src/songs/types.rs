@@ -579,6 +579,30 @@ pub struct SourceSongRow {
     pub date_queued: Option<String>,
     pub date_downloaded: Option<String>,
     pub date_delivered: Option<String>,
+    /// Why an album row waits, shown under its status badge. `None` for a track-mode song and
+    /// for an album with nothing to say.
+    pub status_note: Option<SongStatusNote>,
+}
+
+/// Why an album on Source Detail waits, decided by the sync engine. The page words it, and the
+/// limits travel with the note so the page repeats no pacing number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SongStatusNote {
+    /// A `downloading` album with a failed file that has an album file retry left. `retry` and
+    /// `not_before` (RFC 3339 UTC) come from the file whose retry may start first.
+    AlbumFileRetry {
+        failed_files: u32,
+        retry: u32,
+        retry_limit: u32,
+        not_before: String,
+    },
+    /// A `new` album that was searched before or has a failed peer, which its next search skips.
+    AlbumSearch {
+        search_attempts: u32,
+        attempt_limit: u32,
+        failed_peers: u32,
+    },
 }
 
 /// Paginated song list and source-scoped metrics returned by [`super::SongStore::get_source_songs`].

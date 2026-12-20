@@ -88,7 +88,27 @@ export interface SourceSong {
   date_queued?: string | null;
   date_downloaded?: string | null;
   date_delivered?: string | null;
+  status_note?: SongStatusNote | null;
 }
+
+/**
+ * Why an album row waits, decided by the sync engine. The page words it under the status badge.
+ * `not_before` is RFC 3339 UTC.
+ */
+export type SongStatusNote =
+  | {
+      kind: "album_file_retry";
+      failed_files: number;
+      retry: number;
+      retry_limit: number;
+      not_before: string;
+    }
+  | {
+      kind: "album_search";
+      search_attempts: number;
+      attempt_limit: number;
+      failed_peers: number;
+    };
 
 export interface SourceSongsQuery {
   q?: string;
