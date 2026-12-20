@@ -863,6 +863,8 @@ impl Cycle<'_> {
         let mut rows_changed = false;
         // Files that failed or had a retry refused this cycle, whose next retry gets a line.
         let mut scheduled: Vec<AlbumFileId> = Vec::new();
+        // `failed` files whose album file retry is due.
+        let mut due: Vec<&AlbumFileRecord> = Vec::new();
         for file in &files {
             let mut status = file.status;
             let mut local_path = file.local_path.clone();
@@ -903,23 +905,13 @@ impl Cycle<'_> {
                         }
                     }
                 }
-            } else if status == AlbumFileStatus::Failed && self.logged_in {
-                if let Some(AlbumFileRetry::Scheduled { not_before, .. }) = file.retry() {
-                    if not_before <= self.now {
-                        match self.retry_album_file(album, file).await? {
-                            AlbumFileRetried::Enqueued => {
-                                status = AlbumFileStatus::Queued;
-                                rows_changed = true;
-                            }
-                            AlbumFileRetried::Refused => {
-                                rows_changed = true;
-                                scheduled.push(file.id);
-                            }
-                            AlbumFileRetried::NotUsed => {}
-                            AlbumFileRetried::NotRecorded => return Ok(()),
-                        }
-                    }
-                }
+            } else if self.logged_in
+                && matches!(
+                    file.retry(),
+                    Some(AlbumFileRetry::Scheduled { not_before, .. }) if not_before <= self.now
+                )
+            {
+                due.push(file);
             }
             statuses.push(status);
             local_paths.push(local_path);
@@ -933,18 +925,43 @@ impl Cycle<'_> {
         }
         // The rows as they stand after this cycle's writes. Only a file that failed after its
         // last album file retry resets the album; any other failed file waits for its retry.
-        let files_now = if rows_changed {
-            self.deps
-                .lifecycle
-                .store()
-                .get_album_files(&album.source_id)?
-        } else {
-            files.clone()
+        let used_up = |rows: &[AlbumFileRecord]| {
+            rows.iter()
+                .any(|file| file.retry() == Some(AlbumFileRetry::UsedUp))
         };
-        let used_up = files_now
-            .iter()
-            .any(|file| file.retry() == Some(AlbumFileRetry::UsedUp));
-        if self.logged_in && used_up {
+        let mut reread = if rows_changed {
+            Some(
+                self.deps
+                    .lifecycle
+                    .store()
+                    .get_album_files(&album.source_id)?,
+            )
+        } else {
+            None
+        };
+        // An album that resets this cycle gets no retry. A retry's new transfer joins this
+        // cycle's index, so a reset after a refused retry still cancels it.
+        if !due.is_empty() && !used_up(reread.as_deref().unwrap_or(&files)) {
+            for file in due {
+                match self.retry_album_file(album, file).await? {
+                    AlbumFileRetried::Enqueued => {}
+                    AlbumFileRetried::Refused => scheduled.push(file.id),
+                    AlbumFileRetried::NotUsed => continue,
+                    AlbumFileRetried::NotRecorded => return Ok(()),
+                }
+                rows_changed = true;
+            }
+            if rows_changed {
+                reread = Some(
+                    self.deps
+                        .lifecycle
+                        .store()
+                        .get_album_files(&album.source_id)?,
+                );
+            }
+        }
+        let files_now = reread.as_deref().unwrap_or(&files);
+        if self.logged_in && used_up(files_now) {
             let reason = format!(
                 "an album file failed after {} retries",
                 pacing::ALBUM_FILE_RETRIES
@@ -1463,12 +1480,13 @@ impl Cycle<'_> {
         peer: &PeerUsername,
         filename: &RemotePath,
         size: NonZeroU64,
-    ) -> Result<(), SlskdError> {
+    ) -> Result<Vec<DownloadTransfer>, SlskdError> {
         let request = [EnqueueFileRequest {
             filename: filename.clone(),
             size,
         }];
-        self.deps.slskd.enqueue(peer, &request).await.map(|_| ())
+        let outcome = self.deps.slskd.enqueue(peer, &request).await?;
+        Ok(outcome.enqueued)
     }
 
     /// Album file retry of the `failed` `file`, whose retry is due: enqueue it again from the
@@ -1488,9 +1506,14 @@ impl Cycle<'_> {
             .enqueue_again(&file.slsk_username, &file.filename, size)
             .await
         {
-            Ok(()) => match self.deps.lifecycle.retry_album_file(file.id) {
+            Ok(enqueued) => match self.deps.lifecycle.retry_album_file(file.id) {
                 Ok(retry) => {
                     self.songs_changed = true;
+                    for row in enqueued {
+                        self.claimed.insert(row.id.clone());
+                        self.index
+                            .insert((row.username.clone(), row.filename.clone()), row);
+                    }
                     tracing::info!(
                         song_id = %album.source_id,
                         peer = %file.slsk_username,
