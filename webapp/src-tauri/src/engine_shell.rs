@@ -1012,6 +1012,7 @@ pub struct EngineWiring {
     pub readiness: Arc<EngineReadiness>,
     pub time_zone: ScheduleTimeZone,
     pub intervals: SchedulerIntervals,
+    pub pipeline_pacing: PipelinePacingConfig,
     /// Whether macOS opened this app at login. The engine's start line repeats it, so `engine.log`
     /// shows the owner whether a login launch found the login item flag.
     pub(crate) launch_origin: LaunchOrigin,
@@ -1338,7 +1339,7 @@ impl<S: SlskdHelperSupervisor + 'static> ControllerInner<S> {
             status: Arc::clone(&self.status_store),
             events: Arc::clone(&events),
             clock: Arc::clone(&clock),
-            pacing: PipelinePacingConfig::default(),
+            pacing: wiring.pipeline_pacing,
             search_gate: wiring.search_gate.clone(),
         });
         let (power_source, power_sender) = ChannelPowerSource::new();
@@ -2474,6 +2475,10 @@ pub(crate) mod test_engine {
                         chrono::FixedOffset::east_opt(0).expect("utc offset"),
                     ),
                     intervals: SchedulerIntervals::default(),
+                    pipeline_pacing: PipelinePacingConfig {
+                        login_checks_required: 1,
+                        ..PipelinePacingConfig::default()
+                    },
                     launch_origin: origin,
                 })
                 .expect("attach engine");
@@ -5273,7 +5278,7 @@ mod engine_services_tests {
                     .count();
                 if finished < 2 && steps < 200 {
                     steps += 1;
-                    engine.clock.advance(pacing::WAKE_CHECK_GAP);
+                    engine.clock.advance(pacing::LOGIN_CHECK_GAP);
                 }
                 finished >= 2
             },
@@ -5294,7 +5299,7 @@ mod engine_services_tests {
             || {
                 if !done() && steps < 200 {
                     steps += 1;
-                    engine.clock.advance(pacing::WAKE_CHECK_GAP);
+                    engine.clock.advance(pacing::LOGIN_CHECK_GAP);
                 }
                 done()
             },

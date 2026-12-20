@@ -294,11 +294,14 @@ The `.soulsync.tmp.*` file or folder that delivery writes beside its target in t
 _Avoid_: engine temp file, temp download
 
 **Pipeline run**:
-One pass of the sync engine over every enabled source: sync sources, search, poll transfers, deliver, clean up. Each run has one row in `pipeline_runs`.
+One pass of the sync engine over every enabled source: sync sources, the login wait, search, poll transfers, deliver, clean up. Each run has one row in `pipeline_runs`.
 _Avoid_: job, sync job
 
+**Login wait**:
+The wait until slskd reports logged in on two checks in a row, 5 s apart. Every pipeline run waits this way after its source sync, and again when a search, browse or enqueue fails while slskd is logged out, then tries that song once more. Only the second try's outcome counts, and a second failure is a song failure. Each wait lasts at most 3 minutes, and a run still waiting then skips the rest of its searches and its transfer poll. The scheduler waits the same way after a wake, a resume or a launch that owes a catch-up run.
+
 **Song failure**:
-One song or album in a pipeline run whose search, browse or enqueue failed without stopping its search loop. It gives the run a warning headline that counts the failures, where any other run error gives the error headline.
+One song or album in a pipeline run whose search, browse or enqueue failed without stopping its search loop. A failure that starts a login wait is not one, since that song is tried again. It gives the run a warning headline that counts the failures, where any other run error gives the error headline.
 _Avoid_: failed song
 
 **Catch-up run**:

@@ -17,10 +17,11 @@
 //! # Stage order of one run
 //!
 //! Open the `pipeline_runs` row; sync each enabled source with `Sources::sync_source_async`
-//! (one failing source is logged and skipped); reset retryable tracks and albums past the 7-day
-//! cooldown; upgrade search loop; pending track loop; pending album loop with a transfer poll
-//! every tenth album; transfer poll; delivery; removal of finished transfers from slskd and
-//! deletion of abandoned staged files (`crate::staging`, at most 20 per run, never a file no
+//! (one failing source is logged and skipped); the login wait, until slskd reports logged in on
+//! two checks in a row one gap apart, for at most 3 minutes; reset retryable tracks and albums
+//! past the 7-day cooldown; upgrade search loop; pending track loop; pending album loop with a
+//! transfer poll every tenth album; transfer poll; delivery; removal of finished transfers from
+//! slskd and deletion of abandoned staged files (`crate::staging`, at most 20 per run, never a file no
 //! staged binding names); `Slskd::cleanup_owned_searches`; finish the row. Every search goes through the shared
 //! `SearchGate` with the numbers in [`PipelinePacingConfig`].
 //!
@@ -36,6 +37,14 @@
 //!   `soulsync_sync::pipeline` target (routed to `engine.log`).
 //! - An unavailable dest root skips delivery, keeps staging files, and ends the run with a
 //!   warning headline, not an error.
+//! - When a search, browse or enqueue fails and a fresh check finds slskd logged out, the run
+//!   waits the login wait again and tries that song once more. That failure counts neither as a
+//!   song failure nor toward the circuit breaker.
+//! - When slskd has not logged in at the end of a login wait, the run skips the rest of its
+//!   searches and the transfer poll, still delivers and cleans up, and ends `completed` with a
+//!   warning headline, not an error. A wait before the first search also skips the retry reset.
+//! - From the first failed check of a login wait, the Activity page shows
+//!   [`PipelineStage::WaitingForLogin`].
 
 mod config;
 mod error;
