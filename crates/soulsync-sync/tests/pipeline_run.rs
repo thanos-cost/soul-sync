@@ -1138,6 +1138,25 @@ async fn one_song_failure_names_one_song_in_the_headline() {
 }
 
 #[tokio::test]
+async fn a_run_whose_only_event_is_a_song_failure_names_the_failure_and_not_all_clear() {
+    let h = Harness::new();
+    h.text_source("Crate A", SearchMode::Track, &[&line(BOC)])
+        .await;
+    h.offer_tracks(&[BOC]);
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+    h.run().await;
+    h.slskd
+        .refuse_next_call(SlskdCall::StartSearch, unavailable());
+
+    let (outcome, lines) = h.run().await;
+
+    assert_eq!(run_errors(&lines, "track-search").len(), 1, "{lines:#?}");
+    assert_eq!(outcome.headline, "1 song failed, check logs");
+    assert_eq!(outcome.level, HeadlineLevel::Warning);
+}
+
+#[tokio::test]
 async fn a_transfer_poll_error_keeps_the_error_headline_beside_a_song_failure() {
     // An album run: the album loop counts no queue slots, so the run's poll stage makes the one
     // `GetDownloads` call.

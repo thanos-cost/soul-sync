@@ -265,8 +265,7 @@ impl Run<'_> {
                 HeadlineLevel::Warning,
             ),
             Flow::Continue => {
-                let (headline, level) =
-                    with_song_failures(headline(&self.summary), self.summary.song_failures);
+                let (headline, level) = headline(&self.summary);
                 (PipelineRunStatus::Completed, headline, level)
             }
         };
@@ -366,17 +365,34 @@ const DEST_NOT_CONFIGURED_HEADLINE: &str =
 
 /// The run's headline and level, in the legacy setup's order of precedence
 /// (`automator/main.py` `run_pipeline`). The legacy setup's `success` level is `info` here.
+/// Song failures do not make a run an error. They follow any other headline at warning, and
+/// stand alone where the run would otherwise be all clear.
 pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
-    let queued = summary.counts.downloads_queued;
-    let new_songs = summary.counts.new_songs;
     if summary.errors {
         return (
             "Pipeline error, check logs for details".to_string(),
             HeadlineLevel::Error,
         );
     }
+    let failures = summary.song_failures;
+    let failed = || format!("{failures} song{} failed, check logs", plural(failures));
+    match (outcome_headline(summary), failures) {
+        (Some(outcome), 0) => outcome,
+        (Some((outcome, _)), _) => (format!("{outcome}. {}", failed()), HeadlineLevel::Warning),
+        (None, 0) => (
+            "All clear, no new songs or downloads".to_string(),
+            HeadlineLevel::Info,
+        ),
+        (None, _) => (failed(), HeadlineLevel::Warning),
+    }
+}
+
+/// The headline for what the run did, or `None` when it did nothing worth a headline.
+fn outcome_headline(summary: &RunSummary) -> Option<(String, HeadlineLevel)> {
+    let queued = summary.counts.downloads_queued;
+    let new_songs = summary.counts.new_songs;
     if let Some(warning) = summary.dest_warning {
-        return (warning.to_string(), HeadlineLevel::Warning);
+        return Some((warning.to_string(), HeadlineLevel::Warning));
     }
     if !summary.zero_song_sources.is_empty() {
         let names = summary
@@ -386,53 +402,33 @@ pub(super) fn headline(summary: &RunSummary) -> (String, HeadlineLevel) {
             .map(String::as_str)
             .collect::<Vec<_>>()
             .join(", ");
-        return (
+        return Some((
             format!("{names} returned 0 songs, check configuration"),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if summary.searched > 0 && queued == 0 {
-        return (
+        return Some((
             format!(
                 "Searched {} songs, none found on Soulseek",
                 summary.searched
             ),
             HeadlineLevel::Warning,
-        );
+        ));
     }
     if queued > 0 {
-        return (
+        return Some((
             format!("Queued {queued} new download{}", plural(queued)),
             HeadlineLevel::Info,
-        );
+        ));
     }
     if new_songs > 0 {
-        return (
+        return Some((
             format!("Parsed {new_songs} new song{}", plural(new_songs)),
             HeadlineLevel::Info,
-        );
+        ));
     }
-    (
-        "All clear, no new songs or downloads".to_string(),
-        HeadlineLevel::Info,
-    )
-}
-
-/// Append the song failures to a headline that is not an error, and raise its level to warning.
-fn with_song_failures(
-    (headline, level): (String, HeadlineLevel),
-    song_failures: u64,
-) -> (String, HeadlineLevel) {
-    if song_failures == 0 || level == HeadlineLevel::Error {
-        return (headline, level);
-    }
-    (
-        format!(
-            "{headline}. {song_failures} song{} failed, check logs",
-            plural(song_failures)
-        ),
-        HeadlineLevel::Warning,
-    )
+    None
 }
 
 fn plural(count: u64) -> &'static str {
