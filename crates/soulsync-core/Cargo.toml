@@ -36,7 +36,7 @@ symphonia = { version = "0.5", features = ["flac", "mp3", "aiff", "wav", "isomp4
 tracing = "0.1"
 # Detected BPM: runs the tempo-cnn fcn model in vendor/tempocnn-fcn.onnx. Default features stay off so it
 # does not pull in the transformer operators.
-tract-onnx = { version = "=0.23.11", default-features = false }
+tract-onnx = { version = "=0.23.12", default-features = false }
 unicase = "2"
 unicode-normalization = "0.1"
 walkdir = "2"
